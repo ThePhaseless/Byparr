@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import time
 from http.client import INTERNAL_SERVER_ERROR
-from typing import Any
+from typing import Any, Literal, Self
 
 from playwright.sync_api import Cookie
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from src import consts
@@ -16,11 +16,16 @@ MS_PER_SECOND = 1000
 class LinkRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
-    cmd: str = Field(
+    cmd: Literal["request.get", "request.post"] = Field(
         default="request.get",
-        description="Type of request, currently only supports GET requests. This string is purely for compatibility with FlareSolverr.",
+        description="FlareSolverr command type: 'request.get' or 'request.post'.",
     )
     url: str = Field(pattern=r"^https?://", default="https://")
+    post_data: str | None = Field(
+        default=None,
+        alias="postData",
+        description="URL-encoded form data (application/x-www-form-urlencoded) for request.post.",
+    )
     max_timeout: int = Field(
         default=60,
         alias="maxTimeout",
@@ -48,6 +53,14 @@ class LinkRequest(BaseModel):
         if value >= MS_PER_SECOND:
             return value // MS_PER_SECOND
         return value
+
+    @model_validator(mode="after")
+    def validate_post_data(self) -> Self:
+        """Reject non-empty postData when cmd is request.get."""
+        if self.cmd == "request.get" and self.post_data:
+            message = "postData cannot be used when cmd is 'request.get'"
+            raise ValueError(message)
+        return self
 
 
 class HealthcheckResponse(BaseModel):
