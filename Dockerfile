@@ -18,7 +18,7 @@ RUN apt-get update &&\
     apt-get install -y --no-install-recommends curl ca-certificates git tini &&\
     apt-get clean &&\
     rm -rf /var/lib/apt/lists/*
-COPY --from=ghcr.io/astral-sh/uv:latest@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /bin/
 
 FROM base AS devcontainer
 RUN apt-get update &&\
