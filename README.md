@@ -38,7 +38,7 @@ If the lookup or the download fails, Byparr starts anyway and logs a warning. Br
 
 With a proxy (`PROXY_SERVER` or the `X-Proxy-Server` header), Byparr looks up the public IP through the proxy for every request, and all requests share the one database. If the database download failed, proxied requests fail until a retry succeeds, unless `BROWSER_TIMEZONE` is set.
 
-If those hosts are slow or blocked on your network, set both `BROWSER_TIMEZONE` and `BROWSER_LOCALE`. Byparr still looks up the public IP once at start, because the browser uses it for WebRTC and geolocation, but a failed lookup keeps the values you set.
+If those hosts are slow or blocked on your network, set both `BROWSER_TIMEZONE` and `BROWSER_LOCALE` to concrete values (`auto` does not count). Byparr then does not download the GeoIP database or look up the public IP, and passes those values to the browser.
 
 ## Proxy Recommendation
 

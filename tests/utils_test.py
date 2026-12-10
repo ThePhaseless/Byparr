@@ -31,6 +31,7 @@ def fresh_geo_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(utils, "_geo_lock", asyncio.Lock())
     monkeypatch.setattr(utils, "_warm_lock", asyncio.Lock())
     monkeypatch.setattr(utils, "_warmed", True)
+    utils._use_remembered_geoip_lookups()  # noqa: SLF001
     utils.discover_egress_ip.clear()
     utils.ensure_geoip_mmdb.clear()
     yield
@@ -359,6 +360,50 @@ async def test_failed_warm_up_still_serves_with_the_fallback(
     kwargs = launcher.call_args.kwargs
     assert (kwargs["timezone"], kwargs["locale"]) == ("UTC", "en-US")
     assert (ip.call_count, geoip.call_count) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_concrete_timezone_and_locale_skip_the_geoip_download(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A concrete timezone and locale are enough; startup must not download GeoIP."""
+    monkeypatch.setattr(utils, "_warmed", False)
+    launcher = fake_invisible_playwright()
+    with (
+        patch("src.utils.BROWSER_TIMEZONE", "America/New_York"),
+        patch("src.utils.BROWSER_LOCALE", "en-US"),
+        patch("src.utils.PROXY_SERVER", None),
+        patch("src.utils.InvisiblePlaywright", launcher),
+        patch.object(utils.discover_egress_ip, "lookup") as ip,
+        patch.object(utils.ensure_geoip_mmdb, "lookup") as geoip,
+    ):
+        await utils.warm_up()
+        async for _ in utils.get_browser():
+            pass
+        prepare_session_geo("America/New_York", None, "en-US")
+
+    ip.assert_not_called()
+    geoip.assert_not_called()
+    kwargs = launcher.call_args.kwargs
+    assert (kwargs["timezone"], kwargs["locale"]) == ("America/New_York", "en-US")
+
+
+@pytest.mark.asyncio
+async def test_auto_locale_still_downloads_geoip(monkeypatch: pytest.MonkeyPatch):
+    """One concrete setting is not enough; ``auto`` still needs the database."""
+    monkeypatch.setattr(utils, "_warmed", False)
+    with (
+        patch("src.utils.BROWSER_TIMEZONE", "America/New_York"),
+        patch("src.utils.BROWSER_LOCALE", "auto"),
+        patch("src.utils.PROXY_SERVER", None),
+        patch("src.utils.prepare_session_geo", return_value=BERLIN),
+        patch.object(
+            utils.ensure_geoip_mmdb, "lookup", return_value=Path("geo.mmdb")
+        ) as geoip,
+    ):
+        await utils.warm_up()
+
+    geoip.assert_called_once_with()
 
 
 @pytest.mark.asyncio
