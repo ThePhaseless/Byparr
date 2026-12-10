@@ -123,8 +123,29 @@ ensure_geoip_mmdb = RememberedLookup(
     invisible_download.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
     GEOIP_RETRY_SECONDS,
 )
-invisible_geo.discover_egress_ip = discover_egress_ip
-invisible_download.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+
+
+def _install_geoip_seams(
+    discover: Callable[..., object], download: Callable[..., object]
+) -> None:
+    invisible_geo.discover_egress_ip = discover  # pyright: ignore[reportAttributeAccessIssue]
+    invisible_download.ensure_geoip_mmdb = download  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _use_remembered_geoip_lookups() -> None:
+    _install_geoip_seams(discover_egress_ip, ensure_geoip_mmdb)
+
+
+def _refuse_geoip_download() -> None:
+    """invisible-core 58 still downloads GeoIP for an explicit zone. Refuse that."""
+
+    def _skip(*_args: object, **_kwargs: object) -> None:
+        raise GeoTimezoneError("GeoIP lookup skipped")  # noqa: TRY003
+
+    _install_geoip_seams(_skip, _skip)
+
+
+_use_remembered_geoip_lookups()
 
 
 class BrowserGeo(NamedTuple):
@@ -176,6 +197,17 @@ _warm_lock = asyncio.Lock()
 _warmed = False
 
 
+def _concrete_browser_identity() -> tuple[str, str] | None:
+    """Both settings must be real values. ``auto`` and a blank still need GeoIP."""
+    timezone = (BROWSER_TIMEZONE or "").strip()
+    locale = (BROWSER_LOCALE or "").strip()
+    if not timezone or timezone.lower() == "auto":
+        return None
+    if not locale or locale.lower() == "auto":
+        return None
+    return timezone, locale
+
+
 def _warm_geoip_database() -> None:
     try:
         ensure_geoip_mmdb()
@@ -195,10 +227,22 @@ async def warm_up() -> None:
     Every browser launch waits for this, so a fresh container downloads the
     database once instead of once per concurrent first request. A failure is
     kept by RememberedLookup and retried after its retry_seconds.
+
+    When both the timezone and the locale are concrete, neither lookup runs.
     """
     global _warmed  # noqa: PLW0603
     async with _warm_lock:
         if _warmed:
+            return
+        identity = _concrete_browser_identity()
+        if identity is not None:
+            _refuse_geoip_download()
+            logger.info(
+                "Browser timezone %s, locale %s (GeoIP lookup skipped)",
+                identity[0],
+                identity[1],
+            )
+            _warmed = True
             return
         logger.info(
             "Fetching the GeoIP database and egress IP before starting browsers"
@@ -240,9 +284,6 @@ async def get_browser(
     header_password = x_proxy_password
 
     proxy_config = None
-    timezone = BROWSER_TIMEZONE or ""
-    locale = BROWSER_LOCALE or "auto"
-
     if header_server:
         proxy_config = {
             "server": header_server,
@@ -255,6 +296,13 @@ async def get_browser(
             "username": PROXY_USERNAME,
             "password": PROXY_PASSWORD,
         }
+
+    identity = _concrete_browser_identity()
+    if identity is not None:
+        timezone, locale = identity
+    elif proxy_config is not None:
+        timezone = BROWSER_TIMEZONE or ""
+        locale = BROWSER_LOCALE or "auto"
     else:
         timezone, locale, _ = await get_browser_geo()
 
