@@ -414,3 +414,39 @@ async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
         await utils.warm_up()
 
     assert geoip.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_launcher_gets_telemetry_off_prefs():
+    """Issue #459: every launch, HTTP or WebSocket, carries the telemetry-off prefs."""
+    launcher = fake_invisible_playwright()
+    with (
+        patch("src.utils.PROXY_SERVER", None),
+        patch("src.utils.InvisiblePlaywright", launcher),
+        patch("src.utils.prepare_session_geo", return_value=BERLIN),
+    ):
+        async for _ in utils.get_browser(utils.get_proxy_config()):
+            pass
+
+    prefs = launcher.call_args.kwargs["extra_prefs"]
+    expected_off = [
+        "toolkit.telemetry.unified",
+        "toolkit.telemetry.enabled",
+        "toolkit.telemetry.archive.enabled",
+        "toolkit.telemetry.bhrPing.enabled",
+        "toolkit.telemetry.newProfilePing.enabled",
+        "toolkit.telemetry.shutdownPingSender.enabled",
+        "toolkit.telemetry.firstshutdownPing.enabled",
+        "toolkit.telemetry.updateping.enabled",
+        "toolkit.telemetry.server",
+        "datareporting.policy.dataSubmissionEnabled",
+        "datareporting.healthreport.uploadEnabled",
+        "browser.ping-centre.telemetry",
+        "app.shield.optoutstudies.enabled",
+        "app.normandy.enabled",
+        "breakpad.reportURL",
+    ]
+    for key in expected_off:
+        assert key in prefs, key
+    assert prefs["toolkit.telemetry.server"] == "http://localhost"
+    assert prefs["datareporting.policy.dataSubmissionEnabled"] is False

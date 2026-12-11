@@ -275,6 +275,23 @@ async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]
             "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
             "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
             "dom.security.https_first": False,
+            # Issue #459: no Mozilla telemetry uploads, ever (HTTP or WebSocket launches).
+            "toolkit.telemetry.unified": False,
+            "toolkit.telemetry.enabled": False,
+            "toolkit.telemetry.archive.enabled": False,
+            "toolkit.telemetry.bhrPing.enabled": False,
+            "toolkit.telemetry.newProfilePing.enabled": False,
+            "toolkit.telemetry.shutdownPingSender.enabled": False,
+            "toolkit.telemetry.firstshutdownPing.enabled": False,
+            "toolkit.telemetry.updateping.enabled": False,
+            # ponytail: localhost sink as defense in depth; uploads are off anyway
+            "toolkit.telemetry.server": "http://localhost",
+            "datareporting.policy.dataSubmissionEnabled": False,
+            "datareporting.healthreport.uploadEnabled": False,
+            "browser.ping-centre.telemetry": False,
+            "app.shield.optoutstudies.enabled": False,
+            "app.normandy.enabled": False,
+            "breakpad.reportURL": "",
         },
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
