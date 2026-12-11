@@ -37,16 +37,23 @@ class LinkRequest(BaseModel):
     wait_for: str | None = Field(
         default=None,
         max_length=8192,
-        description="JS predicate awaited in the solved page before evaluate runs.",
+        description=(
+            "JS predicate awaited in the solved page before evaluate runs. "
+            "Defaults to the Cloudflare Turnstile contract (pass as soon as the widget "
+            "token exists, or immediately when the page has no widget) when evaluate is set."
+        ),
     )
     evaluate: str | None = Field(
         default=None,
         max_length=65536,
-        description="Optional JS run once in the solved page; its result goes to solution.evaluated.",
+        description=(
+            "Optional JS run once in the solved page; its result goes to solution.evaluated. "
+            "Receives one object: {turnstile: token|null, args: [...]}."
+        ),
     )
-    arg: Any = Field(
-        default=None,
-        description="JSON argument passed to evaluate (Playwright evaluate(script, arg)).",
+    args: list[Any] = Field(
+        default=[],
+        description="Positional arguments for evaluate, inside the {turnstile, args} envelope.",
     )
     return_only_cookies: bool = Field(
         default=consts.RETURN_ONLY_COOKIES,

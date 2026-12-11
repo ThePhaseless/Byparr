@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from json import JSONDecodeError
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx2
 import pytest
@@ -23,6 +23,7 @@ from main import app
 from src.challenge import CF_INTERSTITIAL_INDICATORS_SELECTORS
 from src.endpoints import read_item
 from src.models import LinkRequest
+from src.endpoints import TURNSTILE_WAIT
 from src.utils import BrowserDepClass, TimeoutTimer, remaining_ms
 
 client = TestClient(app)
@@ -848,28 +849,44 @@ def test_real_browser_request_post_with_block_media_against_local_server():
 
 @pytest.mark.asyncio
 async def test_wait_for_and_evaluate_run_after_solve():
-    """wait_for is awaited and evaluate's result lands in solution.evaluated."""
+    """The default Turnstile wait applies, the token is read for the caller and the result lands in solution.evaluated."""
     dep = fake_dep()
     dep.page.wait_for_function = AsyncMock(return_value=None)
-    dep.page.evaluate = AsyncMock(return_value={"cod": 1})
+    dep.page.evaluate = AsyncMock(side_effect=["tok-123", {"cod": 1}])
 
     response = await read_item(
-        LinkRequest(
-            url="https://example.test/form",
-            wait_for="() => !!document.querySelector('[name=cf-turnstile-response]')?.value",
-            evaluate="async (plate) => plate",
-            arg="CBF268",
-        ),
+        LinkRequest(url="https://example.test/form", evaluate="async ({args}) => args[0]", args=["CBF268"]),
         dep,
     )
 
     assert response.status == "ok"
     assert response.solution.evaluated == {"cod": 1}
     dep.page.wait_for_function.assert_awaited_once_with(
-        "() => !!document.querySelector('[name=cf-turnstile-response]')?.value",
-        timeout=dep.page.wait_for_function.await_args.kwargs["timeout"],
+        TURNSTILE_WAIT, timeout=dep.page.wait_for_function.await_args.kwargs["timeout"]
     )
-    dep.page.evaluate.assert_awaited_once_with("async (plate) => plate", "CBF268")
+    assert dep.page.evaluate.await_args_list == [
+        call(
+            "() => document.querySelector('[name=cf-turnstile-response]')?.value ?? null"
+        ),
+        call(
+            "async ({args}) => args[0]", {"turnstile": "tok-123", "args": ["CBF268"]}
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_custom_wait_for_skips_default():
+    """An explicit wait_for is honored verbatim; no evaluate means no waits at all."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(return_value=None)
+
+    await read_item(LinkRequest(url="https://example.test/a", wait_for="() => true"), dep)
+    dep.page.wait_for_function.assert_awaited_once_with("() => true", timeout=dep.page.wait_for_function.await_args.kwargs["timeout"])
+    dep.page.evaluate.assert_not_awaited()
+
+    dep2 = fake_dep()
+    await read_item(LinkRequest(url="https://example.test/b"), dep2)
+    dep2.page.wait_for_function.assert_not_called()
 
 
 @pytest.mark.asyncio

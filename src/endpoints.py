@@ -36,6 +36,11 @@ warnings.filterwarnings("ignore", category=SyntaxWarning)
 
 router = APIRouter()
 
+# Cloudflare contract: the widget writes its one-time token to this hidden input.
+# ponytail: first widget only; pages with several Turnstile widgets need a custom wait_for.
+TURNSTILE_WAIT = "() => { const el = document.querySelector('[name=cf-turnstile-response]'); return !el || !!el.value; }"
+TURNSTILE_TOKEN = "() => document.querySelector('[name=cf-turnstile-response]')?.value ?? null"
+
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
 
@@ -114,12 +119,17 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
         ) from e
 
     try:
-        if request.wait_for:
-            await dep.page.wait_for_function(request.wait_for, timeout=remaining_ms(timer))
+        wait_expr = request.wait_for or (TURNSTILE_WAIT if request.evaluate else None)
+        if wait_expr:
+            await dep.page.wait_for_function(wait_expr, timeout=remaining_ms(timer))
         evaluated = None
         if request.evaluate:
             async with asyncio.timeout(max(0.05, remaining_ms(timer) / 1000)):
-                evaluated = await dep.page.evaluate(request.evaluate, request.arg)
+                # Byparr reads the token so the caller's script does not repeat the lookup.
+                turnstile = await dep.page.evaluate(TURNSTILE_TOKEN)
+                evaluated = await dep.page.evaluate(
+                    request.evaluate, {"turnstile": turnstile, "args": request.args}
+                )
     except (TimeoutError, PlaywrightTimeoutError) as e:
         logger.error("Timed out while waiting for the page condition or running evaluate")
         raise HTTPException(
