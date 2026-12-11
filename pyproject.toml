@@ -2,33 +2,36 @@
 [project]
 authors = [{ name = "ThePhaseless", email = "kukubaorch@gmail.com" }]
 license = { text = "LICENSE" }
-requires-python = "==3.14.*"
+requires-python = "==3.15.*"
 name = "Byparr"
 version = "0.1.0"
 description = "API for getting cookies for Cloudflare challenges"
 readme = "README.md"
 dependencies = [
-    "fastapi[standard]==0.162.*",
+    "fastapi[standard]==0.167.*",
     "invisible-playwright[remote]==0.63.1",
-    "playwright==1.64.*",
+    "playwright==1.66.*",
     "playwright-captcha==0.1.*",
     "pydantic==2.*",
     "pydantic-settings==2.*",
-    "trafilatura==2.3.*",
+    "trafilatura==2.4.*",
     "tzlocal==5.*",
 ]
 urls = { repository = "https://github.com/ThePhaseless/Byparr" }
 [dependency-groups]
 
 test = [
-    "httpx2==2.16.*",
+    "httpx2==2.18.*",
     "pytest==9.2.*",
-    "pytest-asyncio==1.4.*",
+    "pytest-asyncio==1.5.*",
     "pytest-retry==1.7.*",
-    "pytest-xdist==3.8.*",
+    "pytest-xdist==3.9.*",
     "setuptools>=80.9.0",
 ]
 dev = ["deptry==0.25.*", "ruff==0.17.*"]
+[tool.pytest.ini_options]
+markers = ["external: requires a third-party website"]
+
 [tool.deptry.per_rule_ignores]
 DEP002 = ["pyautogui"]
 [tool.ruff.lint]

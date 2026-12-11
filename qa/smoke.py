@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mcp>=1,<2"]
+# dependencies = ["mcp==2.3.0"]
 # ///
 """Drive the real stdio MCP; run after building the QA image."""
 
@@ -22,7 +22,7 @@ async def main():
         await mcp.initialize()
         async def tool(name, args):
             response = await mcp.call_tool(name, args)
-            return '\n'.join(i.text for i in response.content if i.type == 'text'), response.isError
+            return '\n'.join(i.text for i in response.content if i.type == 'text'), response.is_error
         page, failed = await tool('browser_navigate', {'url': 'http://example.localhost:8010/'})
         assert not failed and 'Example Domain' in page, page
         typed, failed = await tool('browser_type', {'target': '#name', 'text': 'QA', 'element': 'Name'})

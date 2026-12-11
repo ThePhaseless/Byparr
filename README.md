@@ -1,6 +1,6 @@
 # Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
 
-Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.64.1`. The ordinary Byparr app still serves `/v1` and `/load`. The optional [offline QA harness](qa/README.md) runs Firefox and the official Playwright MCP over a loopback WebSocket; it does not add `/js/sessions` or publish a debugging port.
+Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`. The optional [offline QA harness](qa/README.md) runs Firefox and the official Playwright MCP over a loopback WebSocket; it does not add `/js/sessions` or publish a debugging port.
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />

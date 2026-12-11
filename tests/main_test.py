@@ -30,6 +30,7 @@ test_websites = [
 
 
 @pytest.mark.parametrize("website", test_websites)
+@pytest.mark.external
 def test_bypass(website: str):
     """
     Tests if the service can bypass cloudflare/DDOS-GUARD on given websites.
@@ -64,6 +65,7 @@ def test_bypass(website: str):
     assert "__cf_chl" not in solution["url"]
 
 
+@pytest.mark.external
 def test_json_api():
     """
     JSON APIs must return 200, not crash on the UA evaluate.
@@ -103,6 +105,7 @@ def test_lifespan_warms_up_before_serving():
         )
 
 
+@pytest.mark.external
 def test_health_check():
     """
     Tests the health check endpoint.
@@ -114,6 +117,7 @@ def test_health_check():
     assert response.status_code == HTTPStatus.OK
 
 
+@pytest.mark.external
 def test_pdf_handling():
     """Tests that PDF URLs return the raw PDF bytes, not the Firefox viewer HTML."""
     pdf_url = "https://mondaymandala.com/wp-content/uploads/Mickey-And-Minnie-Mouse-Holding-An-Easter-Egg-Basket-Coloring-Page-For-Kids.pdf"

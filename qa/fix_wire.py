@@ -1,4 +1,4 @@
-"""Two Playwright 1.64 wire fixes, applied to the QA server at build time only."""
+"""Two Playwright wire fixes for invisible-playwright 0.63.1, applied to the QA server at build time only."""
 from importlib.metadata import distribution
 from pathlib import Path
 
