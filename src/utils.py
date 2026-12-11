@@ -9,7 +9,7 @@ from typing import Annotated, NamedTuple, cast
 from fastapi import Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
 from invisible_core import _geo as invisible_geo  # pyright: ignore[reportPrivateUsage]
-from invisible_core import download as invisible_download
+from invisible_core import ensure_geoip_mmdb as fetch_geoip_database
 from invisible_playwright.async_api import InvisiblePlaywright
 from playwright.async_api import Browser, BrowserContext, Page
 from pydantic import BaseModel, Field
@@ -120,11 +120,11 @@ class RememberedLookup[T]:
 # shortcut: private invisible-core seams (no public parameter in 55.50); tests/utils_test.py guards them, switch to an upstream option if one appears.
 discover_egress_ip = RememberedLookup(invisible_geo.discover_egress_ip)
 ensure_geoip_mmdb = RememberedLookup(
-    invisible_download.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
+    fetch_geoip_database,
     GEOIP_RETRY_SECONDS,
 )
 invisible_geo.discover_egress_ip = discover_egress_ip
-invisible_download.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateUsage]
 
 
 class BrowserGeo(NamedTuple):

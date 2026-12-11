@@ -1,0 +1,25 @@
+services:
+  browser:
+    image: byparrplus-qa:local
+    build:
+      context: ..
+      dockerfile: qa/Dockerfile
+    network_mode: none
+    read_only: true
+    environment:
+      INVISIBLE_PLAYWRIGHT_ENGINE_DIR: /cache/invisible-playwright
+      XDG_CACHE_HOME: /tmp/home/.cache
+      BROWSER_TIMEZONE: UTC
+      BROWSER_LOCALE: en-US
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    shm_size: 512m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+    volumes:
+      - ./sites.json:/app/qa/sites.json:ro
+      - ./pages:/app/qa/pages:ro

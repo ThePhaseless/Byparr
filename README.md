@@ -1,6 +1,6 @@
 # Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
 
-Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). To smoke-test an already installed dependency set without starting Firefox or contacting any websites, run `python -m pytest -q tests/api_contract_test.py` in the test environment. This verifies application import and the public HTTP surface, not browser operation. On upstream `d2db622`, the locked `invisible-playwright==0.47.1` passes; `0.63.1` with `invisible-core==73.87.0` fails during import. The fork keeps the upstream lock unchanged.
+Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.64.1`. The ordinary Byparr app still serves `/v1` and `/load`. The optional [offline QA harness](qa/README.md) runs Firefox and the official Playwright MCP over a loopback WebSocket; it does not add `/js/sessions` or publish a debugging port.
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />
