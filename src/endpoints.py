@@ -39,7 +39,7 @@ router = APIRouter()
 # Cloudflare contract: the widget writes its one-time token to this hidden input.
 # ponytail: first widget only; pages with several Turnstile widgets need a custom wait_for.
 TURNSTILE_WAIT = "() => { const el = document.querySelector('[name=cf-turnstile-response]'); return !el || !!el.value; }"
-TURNSTILE_TOKEN = "() => document.querySelector('[name=cf-turnstile-response]')?.value ?? null"
+TURNSTILE_TOKEN_EXPR = "() => document.querySelector('[name=cf-turnstile-response]')?.value ?? null"  # noqa: S105 - CSS selector, not a secret
 
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
@@ -126,7 +126,7 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
         if request.evaluate:
             async with asyncio.timeout(max(0.05, remaining_ms(timer) / 1000)):
                 # Byparr reads the token so the caller's script does not repeat the lookup.
-                turnstile = await dep.page.evaluate(TURNSTILE_TOKEN)
+                turnstile = await dep.page.evaluate(TURNSTILE_TOKEN_EXPR)
                 evaluated = await dep.page.evaluate(
                     request.evaluate, {"turnstile": turnstile, "args": request.args}
                 )

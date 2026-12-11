@@ -21,9 +21,8 @@ from starlette.testclient import TestClient
 
 from main import app
 from src.challenge import CF_INTERSTITIAL_INDICATORS_SELECTORS
-from src.endpoints import read_item
+from src.endpoints import TURNSTILE_WAIT, read_item
 from src.models import LinkRequest
-from src.endpoints import TURNSTILE_WAIT
 from src.utils import BrowserDepClass, TimeoutTimer, remaining_ms
 
 client = TestClient(app)
