@@ -62,6 +62,12 @@ def legacy():
                 assert len(rows) == 1 and rows[0]['metadata']['source'] == URL and 'Local QA fixture' in rows[0]['page_content'], rows
                 print(f'PASS HTTP cycle {cycle}: /v1 returned fixture HTML; /load returned fixture text and source URL', flush=True)
                 check_cleanup(baseline)
+            for path in ('missing', 'redirect', 'js-redirect'):
+                envelope = api('/v1', {'url': URL + path})
+                sol = envelope['solution']
+                assert envelope['status'] == 'ok' and sol['status'] == 404, (path, sol['url'], sol['status'])
+                assert sol['url'] == URL + 'missing' and 'QA missing document' in sol['response'], sol
+                print(f'PASS /{path}: API 200, final document 404', flush=True)
             try:
                 api('/js/sessions', {'url': URL})
             except HTTPError as exc:

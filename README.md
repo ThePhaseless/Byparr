@@ -9,6 +9,8 @@ Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork 
 > [!IMPORTANT]
 > This software does not **guarantee** (only greatly increases the chance) that any challenge will be bypassed. While this tool passes the initial browser check, Cloudflare and other captcha providers likely require valid network traffic originating from the user’s public IP address to mark a connection as legitimate. If any website does not pass the challenge, please run troubleshooting steps and check if other websites work before you create an GitHub issue.
 
+`POST /v1` distinguishes fetch success from the target's HTTP status: a fetched 404 page returns API HTTP 200 with `status: "ok"` and `solution.status: 404`. Clients checking the target should read `solution.status`, not the outer HTTP code. Navigation failures and timeouts remain API errors.
+
 ## Options
 
 | Environment Variable | Default   | Description                                                                                                                                                       |

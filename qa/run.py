@@ -41,7 +41,18 @@ def fixture_handler(sites: dict[str, bytes]):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 -- HTTP method hook
             page = sites.get(f"http://{self.headers.get('Host', '')}")
-            if page is None or self.path.split('?', 1)[0] != '/':
+            path = self.path.partition('?')[0]
+            if page is not None and path == '/redirect':
+                self.send_response(302)
+                self.send_header('Location', '/missing')
+                self.end_headers()
+                return
+            if page is not None and path == '/js-redirect':
+                page = b"<script>addEventListener('load', () => setTimeout(() => location.replace('/missing'), 50))</script>"
+            elif page is not None and path == '/missing':
+                self.send_error(404, 'QA missing document')
+                return
+            elif page is None or path != '/':
                 self.send_error(403)
                 return
             self.send_response(200)

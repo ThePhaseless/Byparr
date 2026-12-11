@@ -2,11 +2,13 @@ import time
 import warnings
 from http import HTTPStatus
 from typing import Annotated
+from urllib.parse import urldefrag
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from invisible_playwright.async_api import Error as PlaywrightError
 from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import Frame, Response
 
 from src.challenge import challenge_present, solve_challenge
 from src.content import build_response_content
@@ -47,7 +49,7 @@ async def health_check(sb: BrowserDep):
         sb,
     )
 
-    if health_check_request.solution.status != HTTPStatus.OK:
+    if health_check_request.status != "ok":
         raise HTTPException(
             status_code=500,
             detail="Health check failed",
@@ -99,7 +101,7 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
         solution=Solution(
             user_agent=user_agent,
             url=dep.page.url,
-            status=HTTPStatus.OK,
+            status=page_request.status,
             cookies=cookies,
             headers=page_request.headers if page_request else {},
             response=response_content,
@@ -126,17 +128,36 @@ async def _navigate_and_solve(
     dep: BrowserDep,
     request: LinkRequest,
     timer: TimeoutTimer,
-) -> object:
+) -> Response:
     """Navigate to the URL, solve a challenge if one is up, then wait for network idle."""
-    page_request = await dep.page.goto(request.url, timeout=remaining_ms(timer))
-    await dep.page.wait_for_load_state(
-        state="domcontentloaded", timeout=remaining_ms(timer)
-    )
+    page = dep.page
+    pending = committed = None
 
-    if await challenge_present(dep.page):
-        await solve_challenge(dep.page, timer)
-    await _wait_for_networkidle(dep, timer)
-    return page_request
+    def on_response(response: Response) -> None:
+        nonlocal pending
+        if response.request.is_navigation_request() and response.frame == page.main_frame:
+            pending = response
+
+    def on_navigation(frame: Frame) -> None:
+        nonlocal pending, committed
+        if frame == page.main_frame and pending and urldefrag(pending.url).url == urldefrag(frame.url).url:
+            committed, pending = pending, None
+
+    page.on("response", on_response)
+    page.on("framenavigated", on_navigation)
+    try:
+        initial = await page.goto(request.url, timeout=remaining_ms(timer))
+        await page.wait_for_load_state(state="domcontentloaded", timeout=remaining_ms(timer))
+        if await challenge_present(page):
+            await solve_challenge(page, timer)
+        await _wait_for_networkidle(dep, timer)
+        final = committed or initial
+        if final is None:
+            raise HTTPException(status_code=502, detail="No HTTP response for the target document")
+        return final
+    finally:
+        page.remove_listener("framenavigated", on_navigation)
+        page.remove_listener("response", on_response)
 
 
 async def _wait_for_networkidle(dep: BrowserDep, timer: TimeoutTimer) -> None:
