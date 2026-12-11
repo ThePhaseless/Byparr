@@ -51,6 +51,15 @@ def read_root():
     return RedirectResponse(url="/docs", status_code=301)
 
 
+@router.get("/ws_endpoint")
+async def ws_endpoint(request: Request) -> dict[str, str]:
+    """Return the Playwright WebSocket endpoint when BROWSER_WS_HOST is set."""
+    server = getattr(request.app.state, "ws_server", None)
+    if server is None:
+        raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
+    return {"wsEndpoint": server.ws_endpoint}
+
+
 @router.get("/health")
 async def health_check(sb: BrowserDep):
     """Health check endpoint."""

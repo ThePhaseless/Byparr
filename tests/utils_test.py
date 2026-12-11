@@ -6,13 +6,15 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
 from invisible_core import GeoTimezoneError, SessionGeo, SessionLocale
 from invisible_playwright.async_api import prepare_session_geo
 
-from src import utils
+from src import utils, ws
 
 BERLIN = SessionGeo(
     "Europe/Berlin",
@@ -450,3 +452,22 @@ async def test_launcher_gets_telemetry_off_prefs():
         assert key in prefs, key
     assert prefs["toolkit.telemetry.server"] == "http://localhost"
     assert prefs["datareporting.policy.dataSubmissionEnabled"] is False
+
+
+def test_ws_launch_shares_prefs_and_publishes_endpoint():
+    """BROWSER_WS mode launches with the same prefs and publishes the endpoint."""
+    server = SimpleNamespace(ws_endpoint="ws://127.0.0.1:9999/x")
+    app = FastAPI()
+    with (
+        patch("src.ws.launch_server", return_value=server) as launch,
+        patch("src.ws.BROWSER_WS_HOST", "127.0.0.1"),
+        patch("src.ws.PROXY_SERVER", None),
+    ):
+        assert ws.start_ws_server(app) is server
+
+    assert app.state.ws_server is server
+    kwargs = launch.call_args.kwargs
+    assert kwargs["extra_prefs"] is utils.LAUNCH_PREFS
+    assert kwargs["locale"] == "auto"
+    assert kwargs["timezone"] == ""
+    assert ws.start_ws_server(FastAPI()) is None  # disabled without BROWSER_WS_HOST

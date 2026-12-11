@@ -13,6 +13,10 @@ Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork 
 
 For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; only the first navigation is state-changing and automatic redirect replays are avoided. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
 
+## Playwright WebSocket mode
+
+Set `BROWSER_WS_HOST=127.0.0.1` to serve one persistent stealth Firefox over a Playwright WebSocket alongside the HTTP API. `GET /ws_endpoint` returns the URL; any Playwright client connects with `browser = await playwright.firefox.connect(url)` and gets full control (tabs, clicks, downloads, events). The same telemetry-off prefs apply. Keep the host on loopback: the endpoint is unauthenticated by design. High-volume or stateful browser work belongs on this socket; one-shot fetches belong on `/v1`.
+
 There is no origin restriction anywhere, in production or in the browser (like upstream): `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 
 ## Options
@@ -26,6 +30,8 @@ There is no origin restriction anywhere, in production or in the browser (like u
 | `PROXY_PASSWORD`     | None      | Password for proxy authentication.                                                                                                                                |
 | `OWUI_API_KEY`       | None      | Bearer token for `/load` endpoint authentication. Must match `EXTERNAL_WEB_LOADER_API_KEY` in Open WebUI.                                                         |
 | `BROWSER_LOCALE`     | None      | Override the browser's language with a [BCP-47](https://www.rfc-editor.org/rfc/bcp/bcp47.txt) tag, e.g. `en-US`, `de-DE`, `fr-FR`. When unset, the locale is derived from the egress country. |
+| `BROWSER_WS_HOST`     | *(disabled)* | When set (e.g. `127.0.0.1`), also launches one persistent Firefox and serves it over a Playwright WebSocket; the URL is served at `GET /ws_endpoint`. Loopback only: full browser control, no auth. |
+| `BROWSER_WS_PORT`     | `0`         | Fixed port for the WebSocket endpoint; `0` picks a free one. |
 | `BROWSER_TIMEZONE`   | None      | Override the browser's timezone with an [IANA](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name, e.g. `Europe/Berlin`, `Asia/Shanghai`. When unset, the timezone is derived from the egress IP. |
 
 #### Browser language

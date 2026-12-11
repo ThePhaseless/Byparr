@@ -908,3 +908,18 @@ def test_wait_for_and_evaluate_size_limits():
         LinkRequest(url="https://example.test", wait_for="x" * 8193)
     with pytest.raises(ValidationError):
         LinkRequest(url="https://example.test", evaluate="x" * 65537)
+
+
+def test_ws_endpoint_route_disabled_and_enabled():
+    """/ws_endpoint returns 503 without a server and the endpoint when set."""
+    assert client.get("/ws_endpoint").status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+    from types import SimpleNamespace
+
+    app.state.ws_server = SimpleNamespace(ws_endpoint="ws://127.0.0.1:1/x")
+    try:
+        response = client.get("/ws_endpoint")
+        assert response.status_code == HTTPStatus.OK
+        assert response.json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
+    finally:
+        del app.state.ws_server

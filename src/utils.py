@@ -256,21 +256,8 @@ def get_proxy_config(
 ProxyDep = Annotated[ProxySettings | None, Depends(get_proxy_config)]
 
 
-async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]:
-    """Get InvisiblePlaywright browser instance."""
-    await warm_up()
-    timezone = BROWSER_TIMEZONE or ""
-    locale = BROWSER_LOCALE or "auto"
-    if proxy_config is None:
-        timezone, locale, _ = await get_browser_geo()
-
-    async with InvisiblePlaywright(
-        headless=True,
-        proxy=proxy_config,
-        humanize=True,
-        locale=locale,
-        timezone=timezone,
-        extra_prefs={
+# Launch prefs shared by the HTTP and WebSocket paths (issue #459).
+LAUNCH_PREFS = {
             "devtools.jsonview.enabled": False,
             "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
             "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
@@ -292,7 +279,23 @@ async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]
             "app.shield.optoutstudies.enabled": False,
             "app.normandy.enabled": False,
             "breakpad.reportURL": "",
-        },
+}
+
+async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]:
+    """Get InvisiblePlaywright browser instance."""
+    await warm_up()
+    timezone = BROWSER_TIMEZONE or ""
+    locale = BROWSER_LOCALE or "auto"
+    if proxy_config is None:
+        timezone, locale, _ = await get_browser_geo()
+
+    async with InvisiblePlaywright(
+        headless=True,
+        proxy=proxy_config,
+        humanize=True,
+        locale=locale,
+        timezone=timezone,
+        extra_prefs=LAUNCH_PREFS,
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
         browser = cast("Browser", browser_raw)
