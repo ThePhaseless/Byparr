@@ -1,6 +1,6 @@
 # Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
 
-Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`.
+Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`, plus a persistent JS session API at `/js` (replacing the separate companion container): `POST /js/sessions {url, proxy?, wait_for?, timeout_ms?}` opens a browser session, `POST /js/sessions/{id}/evaluate {script, arg?, timeout_ms?}` runs JavaScript in it (trusted operators only, not a sandbox), `DELETE /js/sessions/{id}` closes it. `COMPANION_SESSION_TTL` and `COMPANION_MAX_SESSIONS` tune idle TTL (default 300s) and capacity (default 2).
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />

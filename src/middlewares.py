@@ -18,6 +18,12 @@ class LogRequest(BaseHTTPMiddleware):
         process_time = time.perf_counter() - start_time
 
         log = logger.info if response.status_code == HTTPStatus.OK else logger.warning
-        log("POST /v1: HTTP %s in %.2fs", response.status_code, process_time)
+        log(
+            "%s %s: HTTP %s in %.2fs",
+            request.method,
+            request.url.path,
+            response.status_code,
+            process_time,
+        )
 
         return response
