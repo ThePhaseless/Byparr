@@ -17,6 +17,7 @@ Reviewed the open [pull requests](https://github.com/ThePhaseless/Byparr/pulls) 
 | PR #441 | Combines protocol selection, concurrency and launcher changes. No isolated performance measurement that justifies replacing the tested lifecycle. |
 | PRs #448 and #454 / issue #26 | Python 3.15, broad lock refresh and dependency dashboard respectively. Retain the verified Python 3.14 and browser stack; review upgrades independently. |
 | Issue #459 | **Approved requirement: no Firefox telemetry**, for both HTTP and WebSocket launches, including networked deployments. Implementation is pending the consolidated plan. Acceptance: in a controlled network test, ordinary page loads work through both paths without telemetry DNS lookups or upload attempts. Blocking all egress in offline QA is not proof. |
-| Issues #452, #404 and #117 | Binary download support, an external proxy project and a JDownloader integration are separate features. Not included in this compatibility change. |
+| Issue #452 | Deferred by decision: no current client needs binary downloads. Revisit if a concrete consumer needs the file contents. |
+| Issues #404 and #117 | An external proxy project and a JDownloader integration are separate features. Not included in this compatibility change. |
 
 Reproduction and test boundaries: [offline QA](README.md).
