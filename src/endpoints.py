@@ -30,6 +30,8 @@ from src.utils import (
     logger,
     remaining_ms,
 )
+from src.consts import BROWSER_WS_HOST
+from src.ws import start_ws_server
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -51,12 +53,19 @@ def read_root():
     return RedirectResponse(url="/docs", status_code=301)
 
 
+_ws_lock = asyncio.Lock()
+
+
 @router.get("/ws_endpoint")
 async def ws_endpoint(request: Request) -> dict[str, str]:
-    """Return the Playwright WebSocket endpoint when BROWSER_WS_HOST is set."""
+    """Launch the WebSocket browser on first call; 503 when BROWSER_WS_HOST is unset."""
     server = getattr(request.app.state, "ws_server", None)
     if server is None:
-        raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
+        if not BROWSER_WS_HOST:
+            raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
+        async with _ws_lock:
+            # ponytail: launch_server is synchronous and takes seconds; keep the loop alive
+            server = await asyncio.to_thread(start_ws_server, request.app)
     return {"wsEndpoint": server.ws_endpoint}
 
 

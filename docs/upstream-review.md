@@ -21,4 +21,6 @@ Reviewed the open [pull requests](https://github.com/ThePhaseless/Byparr/pulls) 
 | Issue #452 | Deferred by decision: no current client needs binary downloads. Revisit if a concrete consumer needs the file contents. |
 | Issues #404 and #117 | An external proxy project and a JDownloader integration are separate features. Not included in this compatibility change. |
 
+Fork additions beyond the upstream review: one-shot `wait_for`/`evaluate`/`args` on `/v1` for widget-captcha flows, and the optional Playwright-over-WebSocket mode (`BROWSER_WS_HOST`; the browser launches on demand at the first `GET /ws_endpoint`). Its socket protocol pairs with a `playwright==1.61.0` client (the version `invisible-playwright` 0.63.1 pins for its remote API), and `page.wait_for_function` should be replaced by `evaluate` polling over the socket. Both paths were live-verified end to end on the SUNARP vehicle form (Turnstile token plus a JSON POST with a custom header), returning `cod: 1` for plate CBF268.
+
 Fork decisions only; no upstream issue was closed through this document.

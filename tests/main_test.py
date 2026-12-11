@@ -910,16 +910,30 @@ def test_wait_for_and_evaluate_size_limits():
         LinkRequest(url="https://example.test", evaluate="x" * 65537)
 
 
-def test_ws_endpoint_route_disabled_and_enabled():
-    """/ws_endpoint returns 503 without a server and the endpoint when set."""
+def test_ws_endpoint_route_disabled_and_lazy():
+    """/ws_endpoint is 503 when disabled, and launches on demand when allowed."""
     assert client.get("/ws_endpoint").status_code == HTTPStatus.SERVICE_UNAVAILABLE
 
     from types import SimpleNamespace
 
-    app.state.ws_server = SimpleNamespace(ws_endpoint="ws://127.0.0.1:1/x")
-    try:
+    fake = SimpleNamespace(ws_endpoint="ws://127.0.0.1:1/x")
+
+    def fake_start(target_app):
+        target_app.state.ws_server = fake
+        return fake
+
+    with (
+        patch("src.endpoints.BROWSER_WS_HOST", "127.0.0.1"),
+        patch("src.endpoints.start_ws_server", side_effect=fake_start) as start,
+    ):
         response = client.get("/ws_endpoint")
         assert response.status_code == HTTPStatus.OK
         assert response.json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
-    finally:
-        del app.state.ws_server
+        start.assert_called_once_with(app)
+
+        # A second call reuses the running server instead of launching again.
+        with patch("src.endpoints.start_ws_server") as start2:
+            assert client.get("/ws_endpoint").json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
+        start2.assert_not_called()
+
+    del app.state.ws_server

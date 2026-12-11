@@ -15,7 +15,9 @@ For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/
 
 ## Playwright WebSocket mode
 
-Set `BROWSER_WS_HOST=127.0.0.1` to serve one persistent stealth Firefox over a Playwright WebSocket alongside the HTTP API. `GET /ws_endpoint` returns the URL; any Playwright client connects with `browser = await playwright.firefox.connect(url)` and gets full control (tabs, clicks, downloads, events). The same telemetry-off prefs apply. Keep the host on loopback: the endpoint is unauthenticated by design. High-volume or stateful browser work belongs on this socket; one-shot fetches belong on `/v1`.
+Set `BROWSER_WS_HOST=127.0.0.1` to allow one persistent stealth Firefox over a Playwright WebSocket alongside the HTTP API. Nothing launches until a client asks: the first `GET /ws_endpoint` starts the browser and returns the URL (later calls reuse it); any Playwright client then connects with `browser = await playwright.firefox.connect(url)` and gets full control (tabs, clicks, downloads, events). The same telemetry-off prefs apply. Keep the host on loopback: the endpoint is unauthenticated by design. High-volume or stateful browser work belongs on this socket; one-shot fetches belong on `/v1`.
+
+The WebSocket protocol pairs with the `playwright==1.61.0` client (the version `invisible-playwright` 0.63.1 pins for its remote API). A newer client may fail on events like `WorkerConsoleEvent` (`timestamp: expected float, got undefined`); check the pin in `invisible_playwright`'s metadata before connecting with a different version. `page.wait_for_function` is also unreliable over the socket bridge: poll with `page.evaluate` instead.
 
 There is no origin restriction anywhere, in production or in the browser (like upstream): `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 

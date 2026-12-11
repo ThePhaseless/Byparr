@@ -23,12 +23,12 @@ logger.info("Log level set to %s", LOG_LEVEL_NAME)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """Fetch the GeoIP database, then optionally serve the WebSocket browser."""
+    """Fetch the GeoIP database before uvicorn opens the port."""
     await warm_up()
-    ws = start_ws_server(app)
     try:
         yield
     finally:
+        ws = getattr(app.state, "ws_server", None)
         if ws is not None:
             await ws.aclose()
 

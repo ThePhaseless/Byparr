@@ -1,10 +1,10 @@
 """
 Optional Playwright-over-WebSocket control mode.
 
-Enabled with ``BROWSER_WS_HOST`` (and optional ``BROWSER_WS_PORT``). The endpoint
-URL is published on ``app.state.ws_server.ws_endpoint`` and served at
-``GET /ws_endpoint``. Bind it to loopback: the endpoint grants full browser
-control with no authentication.
+Allowed with ``BROWSER_WS_HOST`` (and optional ``BROWSER_WS_PORT``). The browser
+launches on demand at the first ``GET /ws_endpoint`` and stays up for the
+process lifetime; the URL is also on ``app.state.ws_server.ws_endpoint``. Bind
+it to loopback: the endpoint grants full browser control with no authentication.
 
 Telemetry prefs are the same ``LAUNCH_PREFS`` as the HTTP path (issue #459);
 ``launch_server`` measures egress timezone/locale itself through the proxy.
