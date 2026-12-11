@@ -1,6 +1,4 @@
-# Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
-
-Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`. For widget-captcha forms (e.g. a Cloudflare Turnstile token that the backend validates), `/v1` accepts optional `wait_for` (JS predicate awaited in the solved page; defaults to the Cloudflare contract — pass at once when the page has no `[name=cf-turnstile-response]` widget, otherwise once its token exists), `evaluate` (JS run once in that page, trusted operators only, not a sandbox) and `args` (list). Byparr reads the widget token itself and calls `evaluate` with one envelope object `{turnstile, args}`; the result comes back in `solution.evaluated`. This keeps form flows one-shot: open, solve, wait, evaluate, close. High-volume browser control belongs to a direct Playwright WebSocket client, not this API.
+# Byparr [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />
@@ -13,13 +11,17 @@ Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork 
 
 For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; only the first navigation is state-changing and automatic redirect replays are avoided. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
 
+#### Widget-captcha forms (`wait_for`, `evaluate`, `args`)
+
+When the destination's form depends on a widget captcha (e.g. a Cloudflare Turnstile token the backend validates), `/v1` accepts an optional `wait_for` JS predicate (defaults to the Cloudflare contract: pass at once when the page has no `[name=cf-turnstile-response]` widget, otherwise once its token exists), an optional `evaluate` script run once in the solved page, and `args`. Byparr reads the widget token itself and calls `evaluate` with one envelope object `{turnstile, args}`; the result comes back in `solution.evaluated`. This keeps form flows one-shot: open, solve, wait, evaluate, close. `evaluate` runs arbitrary JavaScript in the browser: it is not a sandbox and the endpoint is for trusted operators only.
+
 ## Playwright WebSocket mode
 
 Set `BROWSER_WS_HOST=127.0.0.1` to allow one persistent stealth Firefox over a Playwright WebSocket alongside the HTTP API. Nothing launches until a client asks: the first `GET /ws_endpoint` starts the browser and returns the URL (later calls reuse it); any Playwright client then connects with `browser = await playwright.firefox.connect(url)` and gets full control (tabs, clicks, downloads, events). The same telemetry-off prefs apply. Keep the host on loopback: the endpoint is unauthenticated by design. High-volume or stateful browser work belongs on this socket; one-shot fetches belong on `/v1`.
 
-The WebSocket protocol pairs with `playwright==1.61.*`, the version `invisible-playwright` 0.63.1 bundles internally and this fork pins — one environment serves the API and connects as a client. A newer client may fail on events like `WorkerConsoleEvent` (`timestamp: expected float, got undefined`); check the pin in `invisible_playwright`'s bundled `_pw` before connecting with a different version. `page.wait_for_function` is also unreliable over the socket bridge: poll with `page.evaluate` instead.
+The WebSocket protocol pairs with `playwright==1.61.*`, the version `invisible-playwright` 0.63.1 bundles internally (and the version this repository pins) — one environment serves the API and connects as a client. A newer client may fail on events like `WorkerConsoleEvent` (`timestamp: expected float, got undefined`); check the pin in `invisible_playwright`'s bundled `_pw` before connecting with a different version. `page.wait_for_function` is also unreliable over the socket bridge: poll with `page.evaluate` instead.
 
-There is no origin restriction anywhere, in production or in the browser (like upstream): `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
+There is no origin restriction anywhere: `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 
 ## Options
 
