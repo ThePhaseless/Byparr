@@ -1,4 +1,6 @@
-# Byparr [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
+# Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
+
+Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`. For widget-captcha forms (e.g. a Cloudflare Turnstile token that the backend validates), `/v1` accepts optional `wait_for` (JS predicate awaited in the solved page; defaults to the Cloudflare contract — pass at once when the page has no `[name=cf-turnstile-response]` widget, otherwise once its token exists), `evaluate` (JS run once in that page, trusted operators only, not a sandbox) and `args` (list). Byparr reads the widget token itself and calls `evaluate` with one envelope object `{turnstile, args}`; the result comes back in `solution.evaluated`. This keeps form flows one-shot: open, solve, wait, evaluate, close. High-volume browser control belongs to a direct Playwright WebSocket client, not this API.
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />
@@ -6,6 +8,18 @@
 
 > [!IMPORTANT]
 > This software does not **guarantee** (only greatly increases the chance) that any challenge will be bypassed. While this tool passes the initial browser check, Cloudflare and other captcha providers likely require valid network traffic originating from the user’s public IP address to mark a connection as legitimate. If any website does not pass the challenge, please run troubleshooting steps and check if other websites work before you create an GitHub issue.
+
+`POST /v1` distinguishes fetch success from the target's HTTP status: a fetched 404 page returns API HTTP 200 with `status: "ok"` and `solution.status: 404`. Clients checking the target should read `solution.status`, not the outer HTTP code. Navigation failures and timeouts remain API errors.
+
+For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; only the first navigation is state-changing and automatic redirect replays are avoided. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
+
+## Playwright WebSocket mode
+
+Set `BROWSER_WS_HOST=127.0.0.1` to allow one persistent stealth Firefox over a Playwright WebSocket alongside the HTTP API. Nothing launches until a client asks: the first `GET /ws_endpoint` starts the browser and returns the URL (later calls reuse it); any Playwright client then connects with `browser = await playwright.firefox.connect(url)` and gets full control (tabs, clicks, downloads, events). The same telemetry-off prefs apply. Keep the host on loopback: the endpoint is unauthenticated by design. High-volume or stateful browser work belongs on this socket; one-shot fetches belong on `/v1`.
+
+The WebSocket protocol pairs with `playwright==1.61.*`, the version `invisible-playwright` 0.63.1 bundles internally and this fork pins — one environment serves the API and connects as a client. A newer client may fail on events like `WorkerConsoleEvent` (`timestamp: expected float, got undefined`); check the pin in `invisible_playwright`'s bundled `_pw` before connecting with a different version. `page.wait_for_function` is also unreliable over the socket bridge: poll with `page.evaluate` instead.
+
+There is no origin restriction anywhere, in production or in the browser (like upstream): `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 
 ## Options
 
@@ -18,6 +32,8 @@
 | `PROXY_PASSWORD`     | None      | Password for proxy authentication.                                                                                                                                |
 | `OWUI_API_KEY`       | None      | Bearer token for `/load` endpoint authentication. Must match `EXTERNAL_WEB_LOADER_API_KEY` in Open WebUI.                                                         |
 | `BROWSER_LOCALE`     | None      | Override the browser's language with a [BCP-47](https://www.rfc-editor.org/rfc/bcp/bcp47.txt) tag, e.g. `en-US`, `de-DE`, `fr-FR`. When unset, the locale is derived from the egress country. |
+| `BROWSER_WS_HOST`     | *(disabled)* | When set (e.g. `127.0.0.1`), also launches one persistent Firefox and serves it over a Playwright WebSocket; the URL is served at `GET /ws_endpoint`. Loopback only: full browser control, no auth. |
+| `BROWSER_WS_PORT`     | `0`         | Fixed port for the WebSocket endpoint; `0` picks a free one. |
 | `BROWSER_TIMEZONE`   | None      | Override the browser's timezone with an [IANA](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name, e.g. `Europe/Berlin`, `Asia/Shanghai`. When unset, the timezone is derived from the egress IP. |
 
 #### Browser language
@@ -30,7 +46,7 @@ Valid tags are maintained in the [IANA Language Subtag Registry](https://www.ian
 
 Set `BROWSER_TIMEZONE` to an [IANA timezone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) like `Europe/Berlin` or `Asia/Shanghai` to fix the browser's timezone. An explicit value is used as is, also behind a proxy.
 
-When Byparr starts, it downloads the GeoIP database from GitHub before it accepts requests. The image does not include the database, so every new container downloads it once. Without `PROXY_SERVER`, Byparr also looks up its public IP through `api.ipify.org`, `icanhazip.com` or `checkip.amazonaws.com` at the same time. When `BROWSER_TIMEZONE` or `BROWSER_LOCALE` is unset, the database maps that IP to a timezone and language. Byparr keeps both results until it restarts, so restart it if its public IP moves to another country or to get a newer database.
+When either `BROWSER_TIMEZONE` or `BROWSER_LOCALE` is unset or `auto`, Byparr warms its GeoIP database before accepting requests. Without `PROXY_SERVER`, it also resolves the public IP at startup. If both settings are explicit, Byparr skips these startup lookups and can accept requests without waiting for either service.
 
 This usually adds a few seconds to start-up, and the port stays closed until it is done. If GitHub is unreachable it can take about a minute, and a stalled download a few minutes. A download that keeps going but crawls is capped by `INVISIBLE_DOWNLOAD_DEADLINE`, in seconds per attempt (default 1800, up to 3 attempts). Because an open port means Byparr is ready, a TCP readiness probe on `PORT` (or an HTTP probe on `/docs`) keeps traffic away from a container that is still starting.
 
@@ -38,7 +54,7 @@ If the lookup or the download fails, Byparr starts anyway and logs a warning. Br
 
 With a proxy (`PROXY_SERVER` or the `X-Proxy-Server` header), Byparr looks up the public IP through the proxy for every request, and all requests share the one database. If the database download failed, proxied requests fail until a retry succeeds, unless `BROWSER_TIMEZONE` is set.
 
-If those hosts are slow or blocked on your network, set both `BROWSER_TIMEZONE` and `BROWSER_LOCALE`. Byparr still looks up the public IP once at start, because the browser uses it for WebRTC and geolocation, but a failed lookup keeps the values you set.
+Skipping the startup lookups is not an offline mode. The browser library may still make its own network requests when a browser is launched.
 
 ## Proxy Recommendation
 
@@ -136,6 +152,10 @@ services:
 ```
 
 `shm_size: 512mb` is usually enough; `stdin_open` and `tty` are only needed if your orchestrator runs the container without a TTY.
+
+#### Local IPv4 and IPv6 connections
+
+If `localhost` fails but `127.0.0.1` works, check which address family the API is listening on. Test `http://127.0.0.1:8191/docs` for IPv4 or `http://[::1]:8191/docs` for IPv6. For a local-only process use `HOST=127.0.0.1` or `HOST=::1` respectively. Inside another container, `localhost` refers to that container, not Byparr. There is no need to disable IPv6 system-wide to test local connectivity.
 
 ### Local troubleshooting
 

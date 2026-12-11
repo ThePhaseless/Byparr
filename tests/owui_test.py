@@ -12,6 +12,7 @@ from src.utils import BrowserDepClass
 client = TestClient(app)
 
 
+@pytest.mark.external
 def test_owui_load_basic():
     """/load returns one result per URL with the expected shape."""
     response = client.post("/load", json={"urls": ["https://example.com"]})
@@ -22,6 +23,7 @@ def test_owui_load_basic():
     assert results[0]["metadata"] == {"source": "https://example.com"}
 
 
+@pytest.mark.external
 def test_owui_load_multiple_urls():
     """/load returns one result per URL, in order."""
     urls = ["https://example.com", "https://example.org"]
@@ -31,6 +33,7 @@ def test_owui_load_multiple_urls():
     assert [r["metadata"]["source"] for r in results] == urls
 
 
+@pytest.mark.external
 def test_owui_load_invalid_url_graceful():
     """Unreachable URLs yield empty page_content instead of an error."""
     response = client.post(
@@ -55,6 +58,7 @@ def test_owui_load_rejects_missing_or_wrong_key(headers):
         assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
+@pytest.mark.external
 def test_owui_load_accepts_valid_key():
     """/load succeeds with the configured bearer token."""
     with patch("src.owui.OWUI_API_KEY", "test-secret-key"):

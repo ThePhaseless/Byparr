@@ -1,18 +1,27 @@
 import base64
+import html
+import json
+import re
+import threading
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from json import JSONDecodeError
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx2
 import pytest
 from fastapi import HTTPException
 from invisible_playwright.async_api import Error as PlaywrightError
 from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from pydantic import ValidationError
 from starlette.testclient import TestClient
 
 from main import app
 from src.challenge import CF_INTERSTITIAL_INDICATORS_SELECTORS
-from src.endpoints import read_item
+from src.endpoints import TURNSTILE_WAIT, read_item
 from src.models import LinkRequest
 from src.utils import BrowserDepClass, TimeoutTimer, remaining_ms
 
@@ -30,6 +39,7 @@ test_websites = [
 
 
 @pytest.mark.parametrize("website", test_websites)
+@pytest.mark.external
 def test_bypass(website: str):
     """
     Tests if the service can bypass cloudflare/DDOS-GUARD on given websites.
@@ -64,6 +74,7 @@ def test_bypass(website: str):
     assert "__cf_chl" not in solution["url"]
 
 
+@pytest.mark.external
 def test_json_api():
     """
     JSON APIs must return 200, not crash on the UA evaluate.
@@ -103,6 +114,7 @@ def test_lifespan_warms_up_before_serving():
         )
 
 
+@pytest.mark.external
 def test_health_check():
     """
     Tests the health check endpoint.
@@ -114,6 +126,7 @@ def test_health_check():
     assert response.status_code == HTTPStatus.OK
 
 
+@pytest.mark.external
 def test_pdf_handling():
     """Tests that PDF URLs return the raw PDF bytes, not the Firefox viewer HTML."""
     pdf_url = "https://mondaymandala.com/wp-content/uploads/Mickey-And-Minnie-Mouse-Holding-An-Easter-Egg-Basket-Coloring-Page-For-Kids.pdf"
@@ -163,6 +176,8 @@ def fake_dep(
 ) -> BrowserDepClass:
     """Build a browser dependency pair backed by mocks."""
     page = AsyncMock()
+    page.on = MagicMock()
+    page.remove_listener = MagicMock()
     page.url = "https://example.test/login"
     page.goto.return_value = MagicMock(
         status=HTTPStatus.OK,
@@ -260,8 +275,8 @@ async def test_unreachable_host_is_a_502_not_a_500():
 
 
 @pytest.mark.asyncio
-async def test_status_is_always_ok_like_flaresolverr():
-    """FlareSolverr hardcodes 200 because Selenium cannot report the real code."""
+async def test_successful_fetch_preserves_target_status():
+    """A successful fetch does not imply an HTTP 200 from the target."""
     dep = fake_dep()
     dep.page.goto.return_value = MagicMock(
         status=HTTPStatus.FORBIDDEN,
@@ -271,7 +286,8 @@ async def test_status_is_always_ok_like_flaresolverr():
 
     response = await read_item(LinkRequest(url="https://example.test/login"), dep)
 
-    assert response.solution.status == HTTPStatus.OK
+    assert response.status == "ok"
+    assert response.solution.status == HTTPStatus.FORBIDDEN
 
 
 def test_exhausted_budget_never_disables_playwright_timeouts():
@@ -373,3 +389,551 @@ async def test_marker_vanishing_mid_navigation_is_not_a_solved_challenge():
         )
 
     assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_cmd", "expected_post_data"),
+    [
+        ({"cmd": "request.post", "postData": "a=1&b=2"}, "request.post", "a=1&b=2"),
+        ({"cmd": "request.post", "post_data": "a=1&b=2"}, "request.post", "a=1&b=2"),
+        ({"cmd": "request.post", "postData": ""}, "request.post", ""),
+        ({"cmd": "request.post"}, "request.post", None),
+        ({"cmd": "request.get", "postData": None}, "request.get", None),
+        ({"cmd": "request.get", "postData": ""}, "request.get", ""),
+    ],
+)
+def test_request_post_model_validation(
+    payload: dict[str, object],
+    expected_cmd: str,
+    expected_post_data: str | None,
+):
+    """LinkRequest must accept request.post and postData/post_data aliases."""
+    request = LinkRequest(url="https://example.test/post", **payload)  # type: ignore[arg-type]
+    assert request.cmd == expected_cmd
+    assert request.post_data == expected_post_data
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"cmd": "request.put", "url": "https://example.test"},
+        {"cmd": "sessions.list", "url": "https://example.test"},
+        {"cmd": "request.get", "url": "https://example.test", "postData": "a=1"},
+        {"url": "https://example.test", "postData": "a=1"},
+        {"url": "https://example.test", "maxTimeout": 0},
+    ],
+)
+def test_invalid_cmd_or_get_post_data_rejected_with_422(payload: dict[str, object]):
+    """Invalid cmd, nonempty postData on GET, or bad maxTimeout returns 422."""
+    with pytest.raises(ValidationError):
+        LinkRequest.model_validate(payload)
+    assert client.post("/v1", json=payload).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_v1_malformed_json_returns_422():
+    """Malformed JSON on POST /v1 is a 422, not a 500, before any transport starts."""
+    response = client.post(
+        "/v1",
+        content=b"{not-json",
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+class _RouteHarness:
+    """Simulate Playwright's LIFO page.route / unroute / fallback chain."""
+
+    def __init__(self, dep: BrowserDepClass) -> None:
+        self.dep = dep
+        self.handlers: list[tuple[str, Callable[[MagicMock], Awaitable[None]]]] = []
+        self.unrouted: list[tuple[str, object]] = []
+        self.outcomes: list[tuple[str, dict[str, object]]] = []
+
+        async def route_fn(
+            pattern: str, handler: Callable[[MagicMock], Awaitable[None]]
+        ) -> None:
+            self.handlers.insert(0, (pattern, handler))
+
+        async def unroute_fn(pattern: str, handler: object = None) -> None:
+            self.unrouted.append((pattern, handler))
+            self.handlers = [
+                item
+                for item in self.handlers
+                if not (item[0] == pattern and (handler is None or item[1] == handler))
+            ]
+
+        dep.page.route = AsyncMock(side_effect=route_fn)
+        dep.page.unroute = AsyncMock(side_effect=unroute_fn)
+
+    async def dispatch(
+        self,
+        url: str,
+        *,
+        resource_type: str = "document",
+        is_navigation: bool = True,
+        frame: object | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> str:
+        """Dispatch a synthetic request through active LIFO handlers."""
+        request_mock = MagicMock()
+        request_mock.url = url
+        request_mock.resource_type = resource_type
+        request_mock.is_navigation_request = MagicMock(return_value=is_navigation)
+        request_mock.frame = self.dep.page.main_frame if frame is None else frame
+        request_mock.headers = (
+            {"user-agent": "UnitTestBrowser/1.0"} if headers is None else headers
+        )
+
+        active = list(self.handlers)
+        for index, (_pattern, handler) in enumerate(active):
+            terminal: str | None = None
+            fell_back = False
+
+            async def continue_(**kwargs: object) -> None:
+                nonlocal terminal
+                terminal = "continue"
+                self.outcomes.append(("continue", kwargs))
+
+            async def abort(*args: object) -> None:
+                nonlocal terminal
+                terminal = "abort"
+                self.outcomes.append(("abort", {"args": args}))
+
+            async def fallback(**kwargs: object) -> None:
+                nonlocal fell_back
+                fell_back = True
+                if kwargs:
+                    self.outcomes.append(("fallback_overrides", kwargs))
+
+            route = MagicMock()
+            route.request = request_mock
+            route.continue_ = AsyncMock(side_effect=continue_)
+            route.abort = AsyncMock(side_effect=abort)
+            route.fallback = AsyncMock(side_effect=fallback)
+
+            await handler(route)
+            if terminal is not None:
+                return terminal
+            if not fell_back and index == len(active) - 1:
+                break
+        self.outcomes.append(("network", {"url": url}))
+        return "network"
+
+
+@pytest.mark.asyncio
+async def test_request_post_rewrites_only_initial_main_frame_navigation():
+    """request.post rewrites the initial main-frame navigation once and unroutes."""
+    dep = fake_dep()
+    harness = _RouteHarness(dep)
+    original_goto = dep.page.goto.return_value
+
+    async def simulate_goto(url: str, **_kwargs: object) -> object:
+        await harness.dispatch(
+            url,
+            headers={
+                "User-Agent": "UnitTestBrowser/1.0",
+                "Content-Type": "text/plain",
+                "Content-Length": "99",
+            },
+        )
+        # Non-navigation, iframe navigation, and subsequent redirects must fall back.
+        await harness.dispatch(
+            f"{url}/app.js", resource_type="script", is_navigation=False
+        )
+        await harness.dispatch(f"{url}/frame", frame=MagicMock(), is_navigation=True)
+        await harness.dispatch(f"{url}/after-redirect", is_navigation=True)
+        return original_goto
+
+    dep.page.goto = AsyncMock(side_effect=simulate_goto)
+
+    response = await read_item(
+        LinkRequest(
+            cmd="request.post",
+            url="https://example.test/post",
+            postData="a=1&b=2",
+        ),
+        dep,
+    )
+
+    assert response.status == "ok"
+    assert harness.outcomes == [
+        (
+            "continue",
+            {
+                "method": "POST",
+                "post_data": "a=1&b=2",
+                "headers": {
+                    "User-Agent": "UnitTestBrowser/1.0",
+                    "content-type": "application/x-www-form-urlencoded",
+                },
+            },
+        ),
+        ("network", {"url": "https://example.test/post/app.js"}),
+        ("network", {"url": "https://example.test/post/frame"}),
+        ("network", {"url": "https://example.test/post/after-redirect"}),
+    ]
+    dep.page.unroute.assert_awaited_once()
+    assert harness.handlers == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("post_data", ["", None])
+async def test_request_post_allows_empty_or_omitted_post_data(post_data: str | None):
+    """Empty or omitted postData still submits an HTTP POST with empty body."""
+    dep = fake_dep()
+    harness = _RouteHarness(dep)
+    original_goto = dep.page.goto.return_value
+
+    async def simulate_goto(url: str, **_kwargs: object) -> object:
+        await harness.dispatch(url)
+        return original_goto
+
+    dep.page.goto = AsyncMock(side_effect=simulate_goto)
+
+    await read_item(
+        LinkRequest(
+            cmd="request.post",
+            url="https://example.test/post",
+            post_data=post_data,
+        ),
+        dep,
+    )
+
+    assert harness.outcomes[0] == (
+        "continue",
+        {
+            "method": "POST",
+            "post_data": "",
+            "headers": {
+                "user-agent": "UnitTestBrowser/1.0",
+                "content-type": "application/x-www-form-urlencoded",
+            },
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_request_post_composes_with_block_media_routes():
+    """POST interceptor and block_media_route cooperate cleanly via route.fallback()."""
+    dep = fake_dep()
+    harness = _RouteHarness(dep)
+    original_goto = dep.page.goto.return_value
+
+    async def simulate_goto(url: str, **_kwargs: object) -> object:
+        assert await harness.dispatch(url) == "continue"
+        assert (
+            await harness.dispatch(
+                f"{url}/img.png", resource_type="image", is_navigation=False
+            )
+            == "abort"
+        )
+        assert (
+            await harness.dispatch(
+                f"{url}/data.json", resource_type="fetch", is_navigation=False
+            )
+            == "network"
+        )
+        return original_goto
+
+    dep.page.goto = AsyncMock(side_effect=simulate_goto)
+
+    response = await read_item(
+        LinkRequest(
+            cmd="request.post",
+            url="https://example.test/post",
+            postData="a=1&b=2",
+            blockMedia=True,
+        ),
+        dep,
+    )
+
+    assert response.status == "ok"
+    assert harness.outcomes[0][0] == "continue"
+    assert harness.outcomes[1][0] == "abort"
+    assert harness.outcomes[2] == ("network", {"url": "https://example.test/post/data.json"})
+    # Only the one-shot POST route is unrouted; block_media stays registered.
+    assert len(harness.handlers) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (PlaywrightTimeoutError("timed out"), HTTPStatus.REQUEST_TIMEOUT),
+        (PlaywrightError("NS_ERROR_UNKNOWN_HOST"), HTTPStatus.BAD_GATEWAY),
+    ],
+)
+async def test_request_post_unroutes_when_goto_fails(
+    error: Exception,
+    expected_status: HTTPStatus,
+):
+    """The one-shot POST route must be unrouted even when page.goto fails."""
+    dep = fake_dep()
+    harness = _RouteHarness(dep)
+    dep.page.goto = AsyncMock(side_effect=error)
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(
+            LinkRequest(
+                cmd="request.post",
+                url="https://example.test/post",
+                postData="a=1&b=2",
+            ),
+            dep,
+        )
+
+    assert exc.value.status_code == expected_status
+    dep.page.unroute.assert_awaited_once()
+    assert harness.handlers == []
+
+
+@pytest.mark.asyncio
+async def test_request_get_does_not_install_post_route():
+    """request.get without block_media does not register or remove routes."""
+    dep = fake_dep()
+    response = await read_item(LinkRequest(url="https://example.test/get"), dep)
+
+    assert response.status == "ok"
+    dep.page.route.assert_not_called()
+    dep.page.unroute.assert_not_called()
+
+
+@dataclass
+class _CapturedRequest:
+    method: str
+    path: str
+    headers: dict[str, str]
+    body: bytes
+
+
+@dataclass
+class _LocalPostTarget:
+    base_url: str
+    requests: list[_CapturedRequest] = field(default_factory=list)
+
+
+@contextmanager
+def _local_post_server() -> Iterator[_LocalPostTarget]:
+    """Run an in-process HTTP server recording methods, headers, and raw bodies."""
+    target = _LocalPostTarget(base_url="")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            return
+
+        def _record(self) -> _CapturedRequest:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length > 0 else b""
+            captured = _CapturedRequest(
+                method=self.command,
+                path=self.path,
+                headers={k.lower(): v for k, v in self.headers.items()},
+                body=body,
+            )
+            target.requests.append(captured)
+            return captured
+
+        def do_GET(self) -> None:
+            self._record()
+            if self.path == "/pixel.png":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                return
+            self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            captured = self._record()
+            if self.path == "/html-with-image":
+                body = (
+                    f"<html><body><p>{html.escape(captured.body.decode())}</p>"
+                    '<img src="/pixel.png" alt="pixel" /></body></html>'
+                ).encode()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            payload = json.dumps(
+                {
+                    "method": captured.method,
+                    "contentType": captured.headers.get("content-type", ""),
+                    "rawBody": captured.body.decode("utf-8"),
+                }
+            ).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    host, port = server.server_address
+    target.base_url = f"http://{host}:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield target
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _extract_json_from_solution(solution_response: str) -> dict[str, object]:
+    """Parse JSON returned directly or wrapped in Firefox's <pre> view."""
+    match = re.search(r"<pre[^>]*>(.*)</pre>", solution_response, re.DOTALL)
+    raw = html.unescape(match.group(1)) if match else solution_response
+    return json.loads(raw)
+
+
+@pytest.mark.parametrize(
+    "payload_data",
+    ["a=1&b=2", "a=1&a=2&q=hello%20world&plus=a%2Bb&empty=", "", None],
+)
+def test_real_browser_request_post_against_local_server(payload_data: str | None):
+    """Real InvisiblePlaywright sends POST with exact body and form Content-Type."""
+    with _local_post_server() as target:
+        request_body: dict[str, object] = {
+            "cmd": "request.post",
+            "url": f"{target.base_url}/post",
+            "maxTimeout": 60000,
+        }
+        if payload_data is not None:
+            request_body["postData"] = payload_data
+
+        response = client.post("/v1", json=request_body)
+
+    assert response.status_code == HTTPStatus.OK
+    post_requests = [req for req in target.requests if req.path == "/post"]
+    assert len(post_requests) == 1
+    assert all(req.method == "GET" for req in target.requests if req.path == "/favicon.ico")
+    recorded = post_requests[0]
+    assert recorded.method == "POST"
+    assert recorded.headers.get("content-type", "").startswith(
+        "application/x-www-form-urlencoded"
+    )
+    expected_body = (payload_data or "").encode("utf-8")
+    assert recorded.body == expected_body
+
+    echoed = _extract_json_from_solution(response.json()["solution"]["response"])
+    assert echoed["method"] == "POST"
+    assert echoed["rawBody"] == (payload_data or "")
+
+
+def test_real_browser_request_post_with_block_media_against_local_server():
+    """Real InvisiblePlaywright POST works alongside blockMedia=True."""
+    with _local_post_server() as target:
+        response = client.post(
+            "/v1",
+            json={
+                "cmd": "request.post",
+                "url": f"{target.base_url}/html-with-image",
+                "postData": "a=1&b=2",
+                "blockMedia": True,
+                "maxTimeout": 60000,
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    non_favicon = [req for req in target.requests if req.path != "/favicon.ico"]
+    assert [req.path for req in non_favicon] == ["/html-with-image"]
+    assert non_favicon[0].method == "POST"
+    assert non_favicon[0].body == b"a=1&b=2"
+    assert "a=1&amp;b=2" in response.json()["solution"]["response"]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_and_evaluate_run_after_solve():
+    """The default Turnstile wait applies, the token is read for the caller and the result lands in solution.evaluated."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(return_value=None)
+    dep.page.evaluate = AsyncMock(side_effect=["tok-123", {"cod": 1}])
+
+    response = await read_item(
+        LinkRequest(url="https://example.test/form", evaluate="async ({args}) => args[0]", args=["CBF268"]),
+        dep,
+    )
+
+    assert response.status == "ok"
+    assert response.solution.evaluated == {"cod": 1}
+    dep.page.wait_for_function.assert_awaited_once_with(
+        TURNSTILE_WAIT, timeout=dep.page.wait_for_function.await_args.kwargs["timeout"]
+    )
+    assert dep.page.evaluate.await_args_list == [
+        call(
+            "() => document.querySelector('[name=cf-turnstile-response]')?.value ?? null"
+        ),
+        call(
+            "async ({args}) => args[0]", {"turnstile": "tok-123", "args": ["CBF268"]}
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_custom_wait_for_skips_default():
+    """An explicit wait_for is honored verbatim; no evaluate means no waits at all."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(return_value=None)
+
+    await read_item(LinkRequest(url="https://example.test/a", wait_for="() => true"), dep)
+    dep.page.wait_for_function.assert_awaited_once_with("() => true", timeout=dep.page.wait_for_function.await_args.kwargs["timeout"])
+    dep.page.evaluate.assert_not_awaited()
+
+    dep2 = fake_dep()
+    await read_item(LinkRequest(url="https://example.test/b"), dep2)
+    dep2.page.wait_for_function.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_wait_for_timeout_is_a_408():
+    """A wait_for that never passes hits the same 408 path as a load timeout."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(side_effect=PlaywrightTimeoutError("no token"))
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(
+            LinkRequest(url="https://example.test/form", wait_for="() => false"),
+            dep,
+        )
+    assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+def test_wait_for_and_evaluate_size_limits():
+    """Oversized wait_for or evaluate bodies are rejected at validation."""
+    with pytest.raises(ValidationError):
+        LinkRequest(url="https://example.test", wait_for="x" * 8193)
+    with pytest.raises(ValidationError):
+        LinkRequest(url="https://example.test", evaluate="x" * 65537)
+
+
+def test_ws_endpoint_route_disabled_and_lazy():
+    """/ws_endpoint is 503 when disabled, and launches on demand when allowed."""
+    assert client.get("/ws_endpoint").status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(ws_endpoint="ws://127.0.0.1:1/x")
+
+    def fake_start(target_app):
+        target_app.state.ws_server = fake
+        return fake
+
+    with (
+        patch("src.endpoints.BROWSER_WS_HOST", "127.0.0.1"),
+        patch("src.endpoints.start_ws_server", side_effect=fake_start) as start,
+    ):
+        response = client.get("/ws_endpoint")
+        assert response.status_code == HTTPStatus.OK
+        assert response.json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
+        start.assert_called_once_with(app)
+
+        # A second call reuses the running server instead of launching again.
+        with patch("src.endpoints.start_ws_server") as start2:
+            assert client.get("/ws_endpoint").json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
+        start2.assert_not_called()
+
+    del app.state.ws_server

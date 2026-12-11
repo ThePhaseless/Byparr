@@ -1,12 +1,14 @@
-// For format details, see https://aka.ms/devcontainer.json. For config options, see the
-// README at: https://github.com/devcontainers/templates/tree/main/src/python
 {
-  // Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
   "build": {
     "dockerfile": "../Dockerfile",
-    "target": "devcontainer"
+    "target": "devcontainer",
+    "context": ".."
   },
-  "runArgs": ["--security-opt", "label=disable", "--privileged"],
+  "runArgs": [
+    "--security-opt",
+    "label=disable",
+    "--privileged"
+  ],
   "customizations": {
     "vscode": {
       "extensions": [
@@ -21,7 +23,7 @@
   },
   "postCreateCommand": "uv sync --group test",
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:4": {
+    "ghcr.io/devcontainers/features/docker-in-docker:4.1.4": {
       "moby": false
     }
   }
