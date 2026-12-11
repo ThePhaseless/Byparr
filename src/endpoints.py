@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import warnings
@@ -112,6 +113,23 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
             detail=f"Could not reach the target: {e}",
         ) from e
 
+    try:
+        if request.wait_for:
+            await dep.page.wait_for_function(request.wait_for, timeout=remaining_ms(timer))
+        evaluated = None
+        if request.evaluate:
+            async with asyncio.timeout(max(0.05, remaining_ms(timer) / 1000)):
+                evaluated = await dep.page.evaluate(request.evaluate, request.arg)
+    except (TimeoutError, PlaywrightTimeoutError) as e:
+        logger.error("Timed out while waiting for the page condition or running evaluate")
+        raise HTTPException(
+            status_code=408,
+            detail="Timed out while waiting for the page condition or running evaluate",
+        ) from e
+    except PlaywrightError as e:
+        logger.error("Evaluate failed: %s", e)
+        raise HTTPException(status_code=502, detail=f"Evaluate failed: {e}") from e
+
     cookie_urls = [request.url]
     if dep.page.url and dep.page.url not in cookie_urls:
         cookie_urls.append(dep.page.url)
@@ -136,6 +154,7 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
             headers=page_request.headers if page_request else {},
             response=response_content,
             content_type=content_type,
+            evaluated=evaluated,
         ),
         start_timestamp=start_time,
     )

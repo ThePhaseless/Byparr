@@ -844,3 +844,51 @@ def test_real_browser_request_post_with_block_media_against_local_server():
     assert non_favicon[0].method == "POST"
     assert non_favicon[0].body == b"a=1&b=2"
     assert "a=1&amp;b=2" in response.json()["solution"]["response"]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_and_evaluate_run_after_solve():
+    """wait_for is awaited and evaluate's result lands in solution.evaluated."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(return_value=None)
+    dep.page.evaluate = AsyncMock(return_value={"cod": 1})
+
+    response = await read_item(
+        LinkRequest(
+            url="https://example.test/form",
+            wait_for="() => !!document.querySelector('[name=cf-turnstile-response]')?.value",
+            evaluate="async (plate) => plate",
+            arg="CBF268",
+        ),
+        dep,
+    )
+
+    assert response.status == "ok"
+    assert response.solution.evaluated == {"cod": 1}
+    dep.page.wait_for_function.assert_awaited_once_with(
+        "() => !!document.querySelector('[name=cf-turnstile-response]')?.value",
+        timeout=dep.page.wait_for_function.await_args.kwargs["timeout"],
+    )
+    dep.page.evaluate.assert_awaited_once_with("async (plate) => plate", "CBF268")
+
+
+@pytest.mark.asyncio
+async def test_wait_for_timeout_is_a_408():
+    """A wait_for that never passes hits the same 408 path as a load timeout."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(side_effect=PlaywrightTimeoutError("no token"))
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(
+            LinkRequest(url="https://example.test/form", wait_for="() => false"),
+            dep,
+        )
+    assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+def test_wait_for_and_evaluate_size_limits():
+    """Oversized wait_for or evaluate bodies are rejected at validation."""
+    with pytest.raises(ValidationError):
+        LinkRequest(url="https://example.test", wait_for="x" * 8193)
+    with pytest.raises(ValidationError):
+        LinkRequest(url="https://example.test", evaluate="x" * 65537)

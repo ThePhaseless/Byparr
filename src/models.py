@@ -34,6 +34,20 @@ class LinkRequest(BaseModel):
         alias="blockMedia",
         description="Block image, media, and font resources from loading.",
     )
+    wait_for: str | None = Field(
+        default=None,
+        max_length=8192,
+        description="JS predicate awaited in the solved page before evaluate runs.",
+    )
+    evaluate: str | None = Field(
+        default=None,
+        max_length=65536,
+        description="Optional JS run once in the solved page; its result goes to solution.evaluated.",
+    )
+    arg: Any = Field(
+        default=None,
+        description="JSON argument passed to evaluate (Playwright evaluate(script, arg)).",
+    )
     return_only_cookies: bool = Field(
         default=consts.RETURN_ONLY_COOKIES,
         alias="returnOnlyCookies",
@@ -73,6 +87,7 @@ class Solution(BaseModel):
     headers: dict[str, Any] = {}
     response: str = ""
     content_type: str = Field(default="text/html", alias="contentType")
+    evaluated: Any | None = None
 
 
 class LinkResponse(BaseModel):
