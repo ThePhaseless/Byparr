@@ -1,0 +1,22 @@
+# Upstream review — 2026-12-11
+
+Reviewed the open [pull requests](https://github.com/ThePhaseless/Byparr/pulls) and [issues](https://github.com/ThePhaseless/Byparr/issues) against the ByparrPlus offline QA branch. Numbers below refer to **ThePhaseless/Byparr**. These are fork decisions; no upstream issue was closed.
+
+| Upstream | Fork decision |
+| --- | --- |
+| PR #466 | Adapted the startup optimization: skip the eager GeoIP work when timezone and locale are both explicit. No global changes to the browser library; launch-time lookups remain its responsibility. Tests cover explicit, automatic and blank settings. |
+| PR #450 | Took the supply-chain fix only: pin both registry-login steps to the verified commit behind `docker/login-action@v4`. Did not change the tested runtime dependencies. |
+| PR #425 / issue #411 | Added local IPv4/IPv6 API bind diagnostics, verified with `/docs` on loopback. Did not adopt the proposed system-wide IPv6 change or its third-party site guidance. |
+| Issues #462 and #455 | Added a PID check after each pair of HTTP requests and after HTTP/WS shutdown, inside the container while it is still running. Two short cycles do not establish the cause of a long-running VM stall. |
+| Issue #467 | Already addressed on the fork base: the existing instructions explicitly say not to mount a tmpfs over `/cache` (upstream `c18a7aa`). No new patch. |
+| PR #435 | Deferred `waitInSeconds`: the proposed sleep can exceed the caller's remaining `maxTimeout`. Not needed to wait for a DOM condition through ordinary Playwright. |
+| PRs #457 and #463 | Overlapping additions for POST navigation. These add state-changing requests and new input/compatibility rules; not a fix for the read-only HTTP flow under test. |
+| PR #458 / issue #419 | External-site-specific detection or timeout reports; no change to those paths in the fork. |
+| PR #460 | The proposed ARM64 artifact is for `firefox-58`, not the `firefox-73` engine paired with this lock. No ARM64 certification. |
+| PR #465 / issue #453 | The existing API contract intentionally returns 200 in `solution.status` on a successful extraction. The PR changes that contract and uses private Playwright APIs. Deferred pending an explicit migration and consumer tests. |
+| PR #441 | Combines protocol selection, concurrency and launcher changes. No isolated performance measurement that justifies replacing the tested lifecycle. |
+| PRs #448 and #454 / issue #26 | Python 3.15, broad lock refresh and dependency dashboard respectively. Retain the verified Python 3.14 and browser stack; review upgrades independently. |
+| Issue #459 | No change to Firefox telemetry preferences. The QA network policy already blocks outbound connections; this is not a telemetry claim about a normal deployment. |
+| Issues #452, #404 and #117 | Binary download support, an external proxy project and a JDownloader integration are separate features. Not included in this compatibility change. |
+
+Reproduction and test boundaries: [offline QA](README.md).

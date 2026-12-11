@@ -32,7 +32,7 @@ Valid tags are maintained in the [IANA Language Subtag Registry](https://www.ian
 
 Set `BROWSER_TIMEZONE` to an [IANA timezone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) like `Europe/Berlin` or `Asia/Shanghai` to fix the browser's timezone. An explicit value is used as is, also behind a proxy.
 
-When Byparr starts, it downloads the GeoIP database from GitHub before it accepts requests. The image does not include the database, so every new container downloads it once. Without `PROXY_SERVER`, Byparr also looks up its public IP through `api.ipify.org`, `icanhazip.com` or `checkip.amazonaws.com` at the same time. When `BROWSER_TIMEZONE` or `BROWSER_LOCALE` is unset, the database maps that IP to a timezone and language. Byparr keeps both results until it restarts, so restart it if its public IP moves to another country or to get a newer database.
+When either `BROWSER_TIMEZONE` or `BROWSER_LOCALE` is unset or `auto`, Byparr warms its GeoIP database before accepting requests. Without `PROXY_SERVER`, it also resolves the public IP at startup. If both settings are explicit, Byparr skips these startup lookups and can accept requests without waiting for either service.
 
 This usually adds a few seconds to start-up, and the port stays closed until it is done. If GitHub is unreachable it can take about a minute, and a stalled download a few minutes. A download that keeps going but crawls is capped by `INVISIBLE_DOWNLOAD_DEADLINE`, in seconds per attempt (default 1800, up to 3 attempts). Because an open port means Byparr is ready, a TCP readiness probe on `PORT` (or an HTTP probe on `/docs`) keeps traffic away from a container that is still starting.
 
@@ -40,7 +40,7 @@ If the lookup or the download fails, Byparr starts anyway and logs a warning. Br
 
 With a proxy (`PROXY_SERVER` or the `X-Proxy-Server` header), Byparr looks up the public IP through the proxy for every request, and all requests share the one database. If the database download failed, proxied requests fail until a retry succeeds, unless `BROWSER_TIMEZONE` is set.
 
-If those hosts are slow or blocked on your network, set both `BROWSER_TIMEZONE` and `BROWSER_LOCALE`. Byparr still looks up the public IP once at start, because the browser uses it for WebRTC and geolocation, but a failed lookup keeps the values you set.
+Skipping the startup lookups is not an offline mode. The browser library may still make its own network requests when a browser is launched; the QA container enforces loopback-only networking independently.
 
 ## Proxy Recommendation
 
@@ -138,6 +138,10 @@ services:
 ```
 
 `shm_size: 512mb` is usually enough; `stdin_open` and `tty` are only needed if your orchestrator runs the container without a TTY.
+
+#### Local IPv4 and IPv6 connections
+
+If `localhost` fails but `127.0.0.1` works, check which address family the API is listening on. Test `http://127.0.0.1:8191/docs` for IPv4 or `http://[::1]:8191/docs` for IPv6. For a local-only process use `HOST=127.0.0.1` or `HOST=::1` respectively. Inside another container, `localhost` refers to that container, not Byparr. There is no need to disable IPv6 system-wide to test local connectivity.
 
 ### Local troubleshooting
 

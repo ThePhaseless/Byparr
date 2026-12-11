@@ -383,6 +383,22 @@ async def test_warm_up_skips_the_direct_egress_behind_a_proxy(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("tz", "locale", "expected"), [
+    ("UTC", "en-US", 0), ("auto", "en-US", 1), ("UTC", "AUTO", 1), ("UTC", " ", 1),
+])
+async def test_warm_up_only_skips_fixed_settings(
+    monkeypatch: pytest.MonkeyPatch, tz: str, locale: str, expected: int
+) -> None:
+    monkeypatch.setattr(utils, "_warmed", False)
+    monkeypatch.setattr(utils, "BROWSER_TIMEZONE", tz)
+    monkeypatch.setattr(utils, "BROWSER_LOCALE", locale)
+    monkeypatch.setattr(utils, "PROXY_SERVER", None)
+    with patch.object(utils, "_warm_geoip_database") as db, patch.object(utils, "get_browser_geo") as geo:
+        await asyncio.gather(utils.warm_up(), utils.warm_up())
+    assert (db.call_count, geo.await_count) == (expected, expected)
+
+
+@pytest.mark.asyncio
 async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
     """The _warmed flag, not the remembered lookup, short-circuits a second call."""
     monkeypatch.setattr(utils, "_warmed", False)

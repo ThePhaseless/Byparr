@@ -25,6 +25,20 @@ def api(path, data=None):
         return json.load(resp)
 
 
+def pids() -> set[str]:
+    return {p.name for p in Path('/proc').iterdir() if p.name.isdecimal()}
+
+
+def check_cleanup(baseline: set[str]) -> None:
+    # This runs in a private PID namespace; include zombies, not just live Firefox processes.
+    deadline = time.monotonic() + 15
+    while extra := pids() - baseline:
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'child PIDs left behind: {sorted(extra)}')
+        time.sleep(.1)
+    print('PASS process cleanup: no extra PIDs', flush=True)
+
+
 def legacy():
     with subprocess.Popen([sys.executable, '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', '8191']) as server:
         try:
@@ -38,6 +52,7 @@ def legacy():
                     time.sleep(.2)
             else:
                 raise TimeoutError('Byparr did not accept HTTP')
+            baseline = pids()
             for cycle in (1, 2):
                 envelope = api('/v1', {'cmd': 'request.get', 'url': URL, 'maxTimeout': 30000})
                 sol = envelope['solution']
@@ -46,6 +61,7 @@ def legacy():
                 rows = api('/load', {'urls': [URL]})
                 assert len(rows) == 1 and rows[0]['metadata']['source'] == URL and 'Local QA fixture' in rows[0]['page_content'], rows
                 print(f'PASS HTTP cycle {cycle}: /v1 returned fixture HTML; /load returned fixture text and source URL', flush=True)
+                check_cleanup(baseline)
             try:
                 api('/js/sessions', {'url': URL})
             except HTTPError as exc:
@@ -87,12 +103,14 @@ if __name__ == '__main__':
     Path.home().mkdir(parents=True, exist_ok=True)
     sites = load_sites(ROOT)
     assert URL.rstrip('/') in sites
+    baseline = pids()
     with ThreadingHTTPServer(('127.0.0.1', 8010), fixture_handler(sites)) as fixture:
         Thread(target=fixture.serve_forever, daemon=True).start()
         try:
             websocket() if mode == 'ws' else legacy()
         finally:
             fixture.shutdown()
+    check_cleanup(baseline)
     events = Path('/sys/fs/cgroup/pids.events')
     if events.is_file():
         assert dict(line.split() for line in events.read_text().splitlines())['max'] == '0', 'PID limit reached'

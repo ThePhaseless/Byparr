@@ -200,6 +200,14 @@ async def warm_up() -> None:
     async with _warm_lock:
         if _warmed:
             return
+        # Fixed locale and timezone need no eager lookup. The browser's own
+        # launch-time lookups are unchanged, including for proxied requests.
+        if all(
+            (value or "").strip().lower() not in ("", "auto")
+            for value in (BROWSER_TIMEZONE, BROWSER_LOCALE)
+        ):
+            _warmed = True
+            return
         logger.info(
             "Fetching the GeoIP database and egress IP before starting browsers"
         )
