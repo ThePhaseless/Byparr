@@ -11,7 +11,8 @@ Reviewed the open [pull requests](https://github.com/ThePhaseless/Byparr/pulls) 
 | Issue #467 | Already addressed on the fork base: the existing instructions explicitly say not to mount a tmpfs over `/cache` (upstream `c18a7aa`). No new patch. |
 | PR #435 | Deferred `waitInSeconds`: the proposed sleep can exceed the caller's remaining `maxTimeout`. Not needed to wait for a DOM condition through ordinary Playwright. |
 | PRs #457 and #463 | Overlapping additions for POST navigation. These add state-changing requests and new input/compatibility rules; not a fix for the read-only HTTP flow under test. |
-| PR #458 / issue #419 | External-site-specific detection or timeout reports; no change to those paths in the fork. |
+| Issue #419 | Deferred by decision: one reported site-specific timeout, without a confirmed cause. Leave global timeouts unchanged. Revisit if a client needs the site or the failure reproduces on a controlled local page. |
+| PR #458 | No change to the detection logic in this fork. |
 | PR #460 | The proposed ARM64 artifact is for `firefox-58`, not the `firefox-73` engine paired with this lock. No ARM64 certification. |
 | PR #465 / issue #453 | Implemented the issue without merging the PR: keep HTTP 200 for a successful fetch, but report the final document status using public Playwright events. Verified direct 404, HTTP redirect to 404 and JavaScript navigation to 404 in offline Firefox; tested the installed `byparr-tools` client before and after for direct and HTTP-redirect cases. |
 | PR #441 | Combines protocol selection, concurrency and launcher changes. No isolated performance measurement that justifies replacing the tested lifecycle. |
