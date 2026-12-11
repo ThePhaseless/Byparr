@@ -141,7 +141,7 @@ async def test_proxy_sessions_resolve_their_own_egress(
         patch("src.utils.InvisiblePlaywright", launcher),
         patch("src.utils.prepare_session_geo", return_value=BERLIN) as lookup,
     ):
-        async for _ in utils.get_browser(x_proxy_server=proxy_header):
+        async for _ in utils.get_browser(utils.get_proxy_config(x_proxy_server=proxy_header)):
             pass
 
     kwargs = launcher.call_args.kwargs
@@ -280,7 +280,7 @@ def test_concurrent_first_lookups_share_one_request():
 
 async def drain_browser(**kwargs: str | None) -> None:
     """Run get_browser() to the end, as FastAPI does for one request."""
-    async for _ in utils.get_browser(**kwargs):
+    async for _ in utils.get_browser(utils.get_proxy_config(**kwargs)):
         pass
 
 

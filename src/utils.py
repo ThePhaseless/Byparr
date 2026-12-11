@@ -6,12 +6,12 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, NamedTuple, cast
 
-from fastapi import Header
+from fastapi import Depends, Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
 from invisible_core import _geo as invisible_geo  # pyright: ignore[reportPrivateUsage]
 from invisible_core import ensure_geoip_mmdb as fetch_geoip_database
 from invisible_playwright.async_api import InvisiblePlaywright
-from playwright.async_api import Browser, BrowserContext, Page
+from playwright.async_api import Browser, BrowserContext, Page, ProxySettings
 from pydantic import BaseModel, Field
 from tzlocal import get_localzone_name
 
@@ -219,7 +219,7 @@ async def warm_up() -> None:
         _warmed = True
 
 
-async def get_browser(
+def get_proxy_config(
     x_proxy_server: Annotated[
         str | None,
         Header(
@@ -239,31 +239,29 @@ async def get_browser(
             alias="X-Proxy-Password",
         ),
     ] = None,
-) -> AsyncGenerator[BrowserDepClass]:
-    """Get InvisiblePlaywright browser instance."""
-    # The lifespan already ran it under uvicorn; this covers callers without one.
-    await warm_up()
-    header_server = x_proxy_server
-    header_username = x_proxy_username
-    header_password = x_proxy_password
+) -> ProxySettings | None:
+    """Per-request proxy overrides the configured proxy for both transports."""
+    if not x_proxy_server:
+        x_proxy_server, x_proxy_username, x_proxy_password = PROXY_SERVER, PROXY_USERNAME, PROXY_PASSWORD
+    if not x_proxy_server:
+        return None
+    proxy: ProxySettings = {"server": x_proxy_server}
+    if x_proxy_username is not None:
+        proxy["username"] = x_proxy_username
+    if x_proxy_password is not None:
+        proxy["password"] = x_proxy_password
+    return proxy
 
-    proxy_config = None
+
+ProxyDep = Annotated[ProxySettings | None, Depends(get_proxy_config)]
+
+
+async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]:
+    """Get InvisiblePlaywright browser instance."""
+    await warm_up()
     timezone = BROWSER_TIMEZONE or ""
     locale = BROWSER_LOCALE or "auto"
-
-    if header_server:
-        proxy_config = {
-            "server": header_server,
-            "username": header_username,
-            "password": header_password,
-        }
-    elif PROXY_SERVER:
-        proxy_config = {
-            "server": PROXY_SERVER,
-            "username": PROXY_USERNAME,
-            "password": PROXY_PASSWORD,
-        }
-    else:
+    if proxy_config is None:
         timezone, locale, _ = await get_browser_geo()
 
     async with InvisiblePlaywright(

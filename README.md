@@ -1,6 +1,6 @@
 # Byparr+ [![Sponsor upstream](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors)](https://github.com/sponsors/ThePhaseless)
 
-Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`. The optional [offline QA harness](qa/README.md) runs Firefox and the official Playwright MCP over a loopback WebSocket; it does not add `/js/sessions` or publish a debugging port.
+Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork pins `invisible-playwright[remote]==0.63.1`, `invisible-core==73.87.0` and Playwright `1.66.0` on Python 3.15. The ordinary Byparr app still serves `/v1` and `/load`.
 
 <p align="center">
    <img src="icon/logo-byparr.svg" alt="Byparr logo" width="120" />
@@ -10,6 +10,10 @@ Fork of [ThePhaseless/Byparr](https://github.com/ThePhaseless/Byparr). The fork 
 > This software does not **guarantee** (only greatly increases the chance) that any challenge will be bypassed. While this tool passes the initial browser check, Cloudflare and other captcha providers likely require valid network traffic originating from the user’s public IP address to mark a connection as legitimate. If any website does not pass the challenge, please run troubleshooting steps and check if other websites work before you create an GitHub issue.
 
 `POST /v1` distinguishes fetch success from the target's HTTP status: a fetched 404 page returns API HTTP 200 with `status: "ok"` and `solution.status: 404`. Clients checking the target should read `solution.status`, not the outer HTTP code. Navigation failures and timeouts remain API errors.
+
+For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; only the first navigation is state-changing and automatic redirect replays are avoided. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
+
+There is no origin restriction anywhere, in production or in the browser (like upstream): `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 
 ## Options
 
@@ -42,7 +46,7 @@ If the lookup or the download fails, Byparr starts anyway and logs a warning. Br
 
 With a proxy (`PROXY_SERVER` or the `X-Proxy-Server` header), Byparr looks up the public IP through the proxy for every request, and all requests share the one database. If the database download failed, proxied requests fail until a retry succeeds, unless `BROWSER_TIMEZONE` is set.
 
-Skipping the startup lookups is not an offline mode. The browser library may still make its own network requests when a browser is launched; the QA container enforces loopback-only networking independently.
+Skipping the startup lookups is not an offline mode. The browser library may still make its own network requests when a browser is launched.
 
 ## Proxy Recommendation
 
