@@ -69,14 +69,16 @@ async def watch_ws_idle(app: FastAPI, poll_seconds: float = BROWSER_IDLE_POLL_SE
     """Close the WebSocket browser after BROWSER_WS_IDLE_SECONDS without clients.
 
     One task per app, started by the ``/ws_endpoint`` route after a launch; it
-    exits on its own once the server is gone (idle-closed or process shutdown).
+    never exits on its own — after closing an idle browser it keeps watching so
+    the next generation (the next ``/ws_endpoint`` launch) is swept too (audit M5).
     """
     empty_since: float | None = None
     while True:
         await asyncio.sleep(poll_seconds)
         server = getattr(app.state, "ws_server", None)
         if server is None:
-            return
+            empty_since = None  # wait for the next launch instead of exiting
+            continue
         # ponytail: reads invisible-playwright's private RemoteEndpoint.clients;
         # if it ever disappears the sweep fails "busy" and the browser just stays up.
         clients = getattr(getattr(server, "_endpoint", None), "clients", None)
@@ -90,8 +92,9 @@ async def watch_ws_idle(app: FastAPI, poll_seconds: float = BROWSER_IDLE_POLL_SE
         if now - empty_since >= BROWSER_WS_IDLE_SECONDS:
             await server.aclose()
             app.state.ws_server = None
+            empty_since = None
             logger.info(
-                "Idle Playwright WebSocket browser closed after %s s without clients",
+                "Idle Playwright WebSocket browser closed after %s s without clients; "
+                "the next /ws_endpoint call relaunches it",
                 BROWSER_WS_IDLE_SECONDS,
             )
-            return

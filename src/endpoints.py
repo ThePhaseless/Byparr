@@ -64,8 +64,12 @@ async def ws_endpoint(request: Request) -> dict[str, str]:
         if not BROWSER_WS_HOST:
             raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
         async with _ws_lock:
-            # ponytail: launch_server is synchronous and takes seconds; keep the loop alive
-            server = await asyncio.to_thread(start_ws_server, request.app)
+            # Two cold callers can both observe None before either locks in
+            # (audit M4): the launch decision is re-made under the lock.
+            server = getattr(request.app.state, "ws_server", None)
+            if server is None:
+                # ponytail: launch_server is synchronous and takes seconds; keep the loop alive
+                server = await asyncio.to_thread(start_ws_server, request.app)
         if getattr(request.app.state, "ws_idle_task", None) is None:
             request.app.state.ws_idle_task = asyncio.create_task(
                 watch_ws_idle(request.app)

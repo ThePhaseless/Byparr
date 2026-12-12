@@ -484,10 +484,40 @@ async def test_ws_idle_sweeper_closes_a_quiet_server(monkeypatch: pytest.MonkeyP
     app = FastAPI()
     app.state.ws_server = server
 
-    await ws.watch_ws_idle(app, poll_seconds=0.01)
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
 
     server.aclose.assert_awaited_once()
     assert app.state.ws_server is None
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_keeps_watching_for_the_next_generation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """After one idle close the sweeper stays alive and sweeps the next launch (M5)."""
+    monkeypatch.setattr(ws, "BROWSER_WS_IDLE_SECONDS", 0)
+    first = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    second = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = first
+
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    first.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+
+    # A later launch is a new generation; the same watcher closes it too.
+    app.state.ws_server = second
+    await asyncio.sleep(0.05)
+    second.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 @pytest.mark.asyncio
@@ -513,6 +543,3 @@ async def test_ws_idle_sweeper_leaves_busy_or_private_servers():
     task2.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task2
-
-    app.state.ws_server = None
-    await ws.watch_ws_idle(app, poll_seconds=0.01)  # returns on its own
