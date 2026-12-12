@@ -98,6 +98,13 @@ docker compose up -d
 >
 > Do not mount a tmpfs over `/cache`: it holds the browser baked into the image, and hiding it makes Byparr download it again on every start.
 
+> [!WARNING]
+> With the WebSocket mode enabled (`BROWSER_WS_HOST`), the container runs a persistent browser *and* the per-request `/v1` browsers side by side. Firefox spawns dozens of processes and sandbox threads per browser; a low pids limit ends in `SandboxBroker: thread creation failed: EAGAIN` followed by SIGSEGV crashes in every navigation. Set `pids_limit: 2048` (or higher) whenever `BROWSER_WS_HOST` is on, e.g.:
+>
+> ```yaml
+> pids_limit: 2048
+> ```
+
 ### Docker install
 
 1. Pull and run the image:
