@@ -6,12 +6,12 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, NamedTuple, cast
 
-from fastapi import Header
+from fastapi import Depends, Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
 from invisible_core import _geo as invisible_geo  # pyright: ignore[reportPrivateUsage]
-from invisible_core import download as invisible_download
+from invisible_core import ensure_geoip_mmdb as fetch_geoip_database
 from invisible_playwright.async_api import InvisiblePlaywright
-from playwright.async_api import Browser, BrowserContext, Page
+from playwright.async_api import Browser, BrowserContext, Page, ProxySettings
 from pydantic import BaseModel, Field
 from tzlocal import get_localzone_name
 
@@ -120,11 +120,11 @@ class RememberedLookup[T]:
 # shortcut: private invisible-core seams (no public parameter in 55.50); tests/utils_test.py guards them, switch to an upstream option if one appears.
 discover_egress_ip = RememberedLookup(invisible_geo.discover_egress_ip)
 ensure_geoip_mmdb = RememberedLookup(
-    invisible_download.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
+    fetch_geoip_database,
     GEOIP_RETRY_SECONDS,
 )
 invisible_geo.discover_egress_ip = discover_egress_ip
-invisible_download.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateUsage]
 
 
 class BrowserGeo(NamedTuple):
@@ -200,6 +200,14 @@ async def warm_up() -> None:
     async with _warm_lock:
         if _warmed:
             return
+        # Fixed locale and timezone need no eager lookup. The browser's own
+        # launch-time lookups are unchanged, including for proxied requests.
+        if all(
+            (value or "").strip().lower() not in ("", "auto")
+            for value in (BROWSER_TIMEZONE, BROWSER_LOCALE)
+        ):
+            _warmed = True
+            return
         logger.info(
             "Fetching the GeoIP database and egress IP before starting browsers"
         )
@@ -211,7 +219,7 @@ async def warm_up() -> None:
         _warmed = True
 
 
-async def get_browser(
+def get_proxy_config(
     x_proxy_server: Annotated[
         str | None,
         Header(
@@ -231,31 +239,54 @@ async def get_browser(
             alias="X-Proxy-Password",
         ),
     ] = None,
-) -> AsyncGenerator[BrowserDepClass]:
-    """Get InvisiblePlaywright browser instance."""
-    # The lifespan already ran it under uvicorn; this covers callers without one.
-    await warm_up()
-    header_server = x_proxy_server
-    header_username = x_proxy_username
-    header_password = x_proxy_password
+) -> ProxySettings | None:
+    """Per-request X-Proxy-* headers override the configured proxy for the HTTP fetch path; the WebSocket launch always uses the configured proxy."""
+    if not x_proxy_server:
+        x_proxy_server, x_proxy_username, x_proxy_password = PROXY_SERVER, PROXY_USERNAME, PROXY_PASSWORD
+    if not x_proxy_server:
+        return None
+    proxy: ProxySettings = {"server": x_proxy_server}
+    if x_proxy_username is not None:
+        proxy["username"] = x_proxy_username
+    if x_proxy_password is not None:
+        proxy["password"] = x_proxy_password
+    return proxy
 
-    proxy_config = None
+
+ProxyDep = Annotated[ProxySettings | None, Depends(get_proxy_config)]
+
+
+# Launch prefs shared by the HTTP and WebSocket paths (issue #459).
+LAUNCH_PREFS = {
+            "devtools.jsonview.enabled": False,
+            "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
+            "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
+            "dom.security.https_first": False,
+            # Issue #459: no Mozilla telemetry uploads, ever (HTTP or WebSocket launches).
+            "toolkit.telemetry.unified": False,
+            "toolkit.telemetry.enabled": False,
+            "toolkit.telemetry.archive.enabled": False,
+            "toolkit.telemetry.bhrPing.enabled": False,
+            "toolkit.telemetry.newProfilePing.enabled": False,
+            "toolkit.telemetry.shutdownPingSender.enabled": False,
+            "toolkit.telemetry.firstshutdownPing.enabled": False,
+            "toolkit.telemetry.updateping.enabled": False,
+            # ponytail: localhost sink as defense in depth; uploads are off anyway
+            "toolkit.telemetry.server": "http://localhost",
+            "datareporting.policy.dataSubmissionEnabled": False,
+            "datareporting.healthreport.uploadEnabled": False,
+            "browser.ping-centre.telemetry": False,
+            "app.shield.optoutstudies.enabled": False,
+            "app.normandy.enabled": False,
+            "breakpad.reportURL": "",
+}
+
+async def get_browser(proxy_config: ProxyDep) -> AsyncGenerator[BrowserDepClass]:
+    """Get InvisiblePlaywright browser instance."""
+    await warm_up()
     timezone = BROWSER_TIMEZONE or ""
     locale = BROWSER_LOCALE or "auto"
-
-    if header_server:
-        proxy_config = {
-            "server": header_server,
-            "username": header_username,
-            "password": header_password,
-        }
-    elif PROXY_SERVER:
-        proxy_config = {
-            "server": PROXY_SERVER,
-            "username": PROXY_USERNAME,
-            "password": PROXY_PASSWORD,
-        }
-    else:
+    if proxy_config is None:
         timezone, locale, _ = await get_browser_geo()
 
     async with InvisiblePlaywright(
@@ -264,12 +295,7 @@ async def get_browser(
         humanize=True,
         locale=locale,
         timezone=timezone,
-        extra_prefs={
-            "devtools.jsonview.enabled": False,
-            "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
-            "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
-            "dom.security.https_first": False,
-        },
+        extra_prefs=LAUNCH_PREFS,
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
         browser = cast("Browser", browser_raw)

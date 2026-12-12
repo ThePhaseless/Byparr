@@ -1,18 +1,21 @@
 # pyright: reportPrivateUsage=false, reportPrivateImportUsage=false
 import asyncio
+import contextlib
 import logging
 import math
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
 from invisible_core import GeoTimezoneError, SessionGeo, SessionLocale
 from invisible_playwright.async_api import prepare_session_geo
 
-from src import utils
+from src import utils, ws
 
 BERLIN = SessionGeo(
     "Europe/Berlin",
@@ -141,7 +144,7 @@ async def test_proxy_sessions_resolve_their_own_egress(
         patch("src.utils.InvisiblePlaywright", launcher),
         patch("src.utils.prepare_session_geo", return_value=BERLIN) as lookup,
     ):
-        async for _ in utils.get_browser(x_proxy_server=proxy_header):
+        async for _ in utils.get_browser(utils.get_proxy_config(x_proxy_server=proxy_header)):
             pass
 
     kwargs = launcher.call_args.kwargs
@@ -159,10 +162,11 @@ def test_launches_reuse_one_egress_and_geoip_lookup():
         patch.object(
             utils.ensure_geoip_mmdb, "lookup", return_value=Path("geo.mmdb")
         ) as geoip,
-        patch("invisible_core._geo.ip_to_coordinates", return_value=(52.5, 13.4)),
+        patch("invisible_core._geo.ip_to_timezone", return_value="Europe/Berlin"),
     ):
+        # With an explicit timezone and locale, the new core need not consult the DB.
         results = [
-            prepare_session_geo("Europe/Berlin", None, "de-DE") for _ in range(3)
+            prepare_session_geo("auto", None, "de-DE") for _ in range(3)
         ]
 
     ip.assert_called_once_with()
@@ -279,7 +283,7 @@ def test_concurrent_first_lookups_share_one_request():
 
 async def drain_browser(**kwargs: str | None) -> None:
     """Run get_browser() to the end, as FastAPI does for one request."""
-    async for _ in utils.get_browser(**kwargs):
+    async for _ in utils.get_browser(utils.get_proxy_config(**kwargs)):
         pass
 
 
@@ -382,6 +386,22 @@ async def test_warm_up_skips_the_direct_egress_behind_a_proxy(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("tz", "locale", "expected"), [
+    ("UTC", "en-US", 0), ("auto", "en-US", 1), ("UTC", "AUTO", 1), ("UTC", " ", 1),
+])
+async def test_warm_up_only_skips_fixed_settings(
+    monkeypatch: pytest.MonkeyPatch, tz: str, locale: str, expected: int
+) -> None:
+    monkeypatch.setattr(utils, "_warmed", False)
+    monkeypatch.setattr(utils, "BROWSER_TIMEZONE", tz)
+    monkeypatch.setattr(utils, "BROWSER_LOCALE", locale)
+    monkeypatch.setattr(utils, "PROXY_SERVER", None)
+    with patch.object(utils, "_warm_geoip_database") as db, patch.object(utils, "get_browser_geo") as geo:
+        await asyncio.gather(utils.warm_up(), utils.warm_up())
+    assert (db.call_count, geo.await_count) == (expected, expected)
+
+
+@pytest.mark.asyncio
 async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
     """The _warmed flag, not the remembered lookup, short-circuits a second call."""
     monkeypatch.setattr(utils, "_warmed", False)
@@ -397,3 +417,129 @@ async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
         await utils.warm_up()
 
     assert geoip.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_launcher_gets_telemetry_off_prefs():
+    """Issue #459: every launch, HTTP or WebSocket, carries the telemetry-off prefs."""
+    launcher = fake_invisible_playwright()
+    with (
+        patch("src.utils.PROXY_SERVER", None),
+        patch("src.utils.InvisiblePlaywright", launcher),
+        patch("src.utils.prepare_session_geo", return_value=BERLIN),
+    ):
+        async for _ in utils.get_browser(utils.get_proxy_config()):
+            pass
+
+    prefs = launcher.call_args.kwargs["extra_prefs"]
+    expected_off = [
+        "toolkit.telemetry.unified",
+        "toolkit.telemetry.enabled",
+        "toolkit.telemetry.archive.enabled",
+        "toolkit.telemetry.bhrPing.enabled",
+        "toolkit.telemetry.newProfilePing.enabled",
+        "toolkit.telemetry.shutdownPingSender.enabled",
+        "toolkit.telemetry.firstshutdownPing.enabled",
+        "toolkit.telemetry.updateping.enabled",
+        "toolkit.telemetry.server",
+        "datareporting.policy.dataSubmissionEnabled",
+        "datareporting.healthreport.uploadEnabled",
+        "browser.ping-centre.telemetry",
+        "app.shield.optoutstudies.enabled",
+        "app.normandy.enabled",
+        "breakpad.reportURL",
+    ]
+    for key in expected_off:
+        assert key in prefs, key
+    assert prefs["toolkit.telemetry.server"] == "http://localhost"
+    assert prefs["datareporting.policy.dataSubmissionEnabled"] is False
+
+
+def test_ws_launch_shares_prefs_and_publishes_endpoint():
+    """BROWSER_WS mode launches with the same prefs and publishes the endpoint."""
+    server = SimpleNamespace(ws_endpoint="ws://127.0.0.1:9999/x")
+    app = FastAPI()
+    with (
+        patch("src.ws.launch_server", return_value=server) as launch,
+        patch("src.ws.BROWSER_WS_HOST", "127.0.0.1"),
+        patch("src.ws.BROWSER_WS_PATH", "byparr"),
+        patch("src.ws.PROXY_SERVER", None),
+    ):
+        assert ws.start_ws_server(app) is server
+
+    assert app.state.ws_server is server
+    kwargs = launch.call_args.kwargs
+    assert kwargs["extra_prefs"] is utils.LAUNCH_PREFS
+    assert kwargs["locale"] == "auto"
+    assert kwargs["timezone"] == ""
+    assert kwargs["path"] == "byparr"
+    assert ws.start_ws_server(FastAPI()) is None  # disabled without BROWSER_WS_HOST
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_closes_a_quiet_server(monkeypatch: pytest.MonkeyPatch):
+    """No clients for the whole idle window closes the browser and clears the app."""
+    monkeypatch.setattr(ws, "BROWSER_WS_IDLE_SECONDS", 0)
+    server = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = server
+
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+
+    server.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_keeps_watching_for_the_next_generation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """After one idle close the sweeper stays alive and sweeps the next launch (M5)."""
+    monkeypatch.setattr(ws, "BROWSER_WS_IDLE_SECONDS", 0)
+    first = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    second = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = first
+
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    first.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+
+    # A later launch is a new generation; the same watcher closes it too.
+    app.state.ws_server = second
+    await asyncio.sleep(0.05)
+    second.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_leaves_busy_or_private_servers():
+    """A client, an unknown shape, or a gone server never triggers a close."""
+    busy = SimpleNamespace(_endpoint=SimpleNamespace(clients=["c"]), aclose=AsyncMock())
+    # ponytail: no _endpoint at all is read as busy so a shape change cannot kill a live browser
+    unknown = SimpleNamespace(aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = busy
+
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    busy.aclose.assert_not_awaited()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    app.state.ws_server = unknown
+    task2 = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    unknown.aclose.assert_not_awaited()
+    task2.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task2

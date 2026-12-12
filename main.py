@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -21,10 +22,22 @@ logger.info("Log level set to %s", LOG_LEVEL_NAME)
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Fetch the GeoIP database before uvicorn opens the port."""
     await warm_up()
-    yield
+    try:
+        yield
+    finally:
+        from src import ws
+
+        for name in ("ws_idle_task", "ws_launch_task"):
+            task = getattr(app.state, name, None)
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        server = ws.current_server(app)
+        if server is not None and server is not ws.LAUNCHING:
+            await server.aclose()
 
 
 app = FastAPI(debug=LOG_LEVEL == logging.DEBUG, lifespan=lifespan)
