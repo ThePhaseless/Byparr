@@ -104,6 +104,8 @@ docker compose up -d
 > ```yaml
 > pids_limit: 2048
 > ```
+>
+> Each concurrently active WebSocket context adds roughly 150–200 processes and 300–500 MiB to the browser process; scale `pids_limit` and `mem_limit` up per concurrent client (2048 + 3g comfortably fits ~10).
 
 ### Docker install
 
