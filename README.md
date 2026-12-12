@@ -21,6 +21,8 @@ Set `BROWSER_WS_HOST=127.0.0.1` to allow one persistent stealth Firefox over a P
 
 The WebSocket protocol pairs with `playwright==1.61.*`, the version `invisible-playwright` 0.63.1 bundles internally (and the version this repository pins) — one environment serves the API and connects as a client. A newer client may fail on events like `WorkerConsoleEvent` (`timestamp: expected float, got undefined`); check the pin in `invisible_playwright`'s bundled `_pw` before connecting with a different version. `page.wait_for_function` is also unreliable over the socket bridge: poll with `page.evaluate` instead.
 
+The URL is predictable by default: `BROWSER_WS_PATH` (default `byparr`) pins the endpoint's path, so with a fixed `BROWSER_WS_PORT` the URL survives relaunches — point a client config at it once and never refetch it. Empty `BROWSER_WS_PATH` restores a random per-launch path. The browser idles closed: with no connected client for `BROWSER_WS_IDLE_SECONDS` (default 1800) it is shut down, and the next `GET /ws_endpoint` relaunches it; connected clients keep it alive indefinitely.
+
 There is no origin restriction anywhere: `/v1`, `/load` and `request.post` reach any web page. Only expose `/v1` to trusted callers: they can submit forms to services reachable from the host or configured proxy.
 
 ## Options
@@ -36,6 +38,8 @@ There is no origin restriction anywhere: `/v1`, `/load` and `request.post` reach
 | `BROWSER_LOCALE`     | None      | Override the browser's language with a [BCP-47](https://www.rfc-editor.org/rfc/bcp/bcp47.txt) tag, e.g. `en-US`, `de-DE`, `fr-FR`. When unset, the locale is derived from the egress country. |
 | `BROWSER_WS_HOST`     | *(disabled)* | When set (e.g. `127.0.0.1`), also launches one persistent Firefox and serves it over a Playwright WebSocket; the URL is served at `GET /ws_endpoint`. Loopback only: full browser control, no auth. |
 | `BROWSER_WS_PORT`     | `0`         | Fixed port for the WebSocket endpoint; `0` picks a free one. |
+| `BROWSER_WS_PATH`     | `byparr`    | Fixed URL path for the WebSocket endpoint; empty picks a random one per launch. |
+| `BROWSER_WS_IDLE_SECONDS` | `1800`  | Close the WebSocket browser after this many seconds with no connected client; the next `/ws_endpoint` call relaunches it. |
 | `BROWSER_TIMEZONE`   | None      | Override the browser's timezone with an [IANA](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name, e.g. `Europe/Berlin`, `Asia/Shanghai`. When unset, the timezone is derived from the egress IP. |
 
 #### Browser language

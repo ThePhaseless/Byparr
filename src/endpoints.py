@@ -31,7 +31,7 @@ from src.utils import (
     remaining_ms,
 )
 from src.consts import BROWSER_WS_HOST
-from src.ws import start_ws_server
+from src.ws import start_ws_server, watch_ws_idle
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -66,6 +66,10 @@ async def ws_endpoint(request: Request) -> dict[str, str]:
         async with _ws_lock:
             # ponytail: launch_server is synchronous and takes seconds; keep the loop alive
             server = await asyncio.to_thread(start_ws_server, request.app)
+        if getattr(request.app.state, "ws_idle_task", None) is None:
+            request.app.state.ws_idle_task = asyncio.create_task(
+                watch_ws_idle(request.app)
+            )
     return {"wsEndpoint": server.ws_endpoint}
 
 

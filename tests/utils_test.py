@@ -1,5 +1,6 @@
 # pyright: reportPrivateUsage=false, reportPrivateImportUsage=false
 import asyncio
+import contextlib
 import logging
 import math
 import time
@@ -461,6 +462,7 @@ def test_ws_launch_shares_prefs_and_publishes_endpoint():
     with (
         patch("src.ws.launch_server", return_value=server) as launch,
         patch("src.ws.BROWSER_WS_HOST", "127.0.0.1"),
+        patch("src.ws.BROWSER_WS_PATH", "byparr"),
         patch("src.ws.PROXY_SERVER", None),
     ):
         assert ws.start_ws_server(app) is server
@@ -470,4 +472,47 @@ def test_ws_launch_shares_prefs_and_publishes_endpoint():
     assert kwargs["extra_prefs"] is utils.LAUNCH_PREFS
     assert kwargs["locale"] == "auto"
     assert kwargs["timezone"] == ""
+    assert kwargs["path"] == "byparr"
     assert ws.start_ws_server(FastAPI()) is None  # disabled without BROWSER_WS_HOST
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_closes_a_quiet_server(monkeypatch: pytest.MonkeyPatch):
+    """No clients for the whole idle window closes the browser and clears the app."""
+    monkeypatch.setattr(ws, "BROWSER_WS_IDLE_SECONDS", 0)
+    server = SimpleNamespace(_endpoint=SimpleNamespace(clients=[]), aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = server
+
+    await ws.watch_ws_idle(app, poll_seconds=0.01)
+
+    server.aclose.assert_awaited_once()
+    assert app.state.ws_server is None
+
+
+@pytest.mark.asyncio
+async def test_ws_idle_sweeper_leaves_busy_or_private_servers():
+    """A client, an unknown shape, or a gone server never triggers a close."""
+    busy = SimpleNamespace(_endpoint=SimpleNamespace(clients=["c"]), aclose=AsyncMock())
+    # ponytail: no _endpoint at all is read as busy so a shape change cannot kill a live browser
+    unknown = SimpleNamespace(aclose=AsyncMock())
+    app = FastAPI()
+    app.state.ws_server = busy
+
+    task = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    busy.aclose.assert_not_awaited()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    app.state.ws_server = unknown
+    task2 = asyncio.create_task(ws.watch_ws_idle(app, poll_seconds=0.01))
+    await asyncio.sleep(0.03)
+    unknown.aclose.assert_not_awaited()
+    task2.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task2
+
+    app.state.ws_server = None
+    await ws.watch_ws_idle(app, poll_seconds=0.01)  # returns on its own

@@ -936,4 +936,8 @@ def test_ws_endpoint_route_disabled_and_lazy():
             assert client.get("/ws_endpoint").json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
         start2.assert_not_called()
 
+    task = getattr(app.state, "ws_idle_task", None)
+    if task is not None:
+        task.cancel()
+        del app.state.ws_idle_task
     del app.state.ws_server
