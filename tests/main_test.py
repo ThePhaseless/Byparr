@@ -263,6 +263,32 @@ async def test_domcontentloaded_timeout_returns_408():
 
 
 @pytest.mark.asyncio
+async def test_oneshot_ops_honor_the_callers_deadline():
+    """A spent maxTimeout raises 408 without running wait_for or evaluate."""
+    dep = fake_dep()
+    dep.page.wait_for_function = AsyncMock(return_value=None)
+    dep.page.evaluate = AsyncMock(return_value=None)
+
+    with (
+        patch("src.endpoints.remaining_ms", return_value=0),
+        pytest.raises(HTTPException) as exc,
+    ):
+        await read_item(
+            LinkRequest(
+                url="https://example.test/login",
+                maxTimeout=60000,
+                wait_for="() => true",
+                evaluate="() => 1",
+            ),
+            dep,
+        )
+
+    assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+    dep.page.wait_for_function.assert_not_awaited()
+    dep.page.evaluate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_unreachable_host_is_a_502_not_a_500():
     """An upstream we cannot reach is a gateway failure, never a Byparr crash."""
     dep = fake_dep()
@@ -745,6 +771,13 @@ def _local_post_server() -> Iterator[_LocalPostTarget]:
 
         def do_POST(self) -> None:
             captured = self._record()
+            if self.path == "/redirect-307":
+                # 307/308 preserve the method; the browser re-POSTs the target.
+                self.send_response(HTTPStatus.TEMPORARY_REDIRECT)
+                self.send_header("Location", "/post")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path == "/html-with-image":
                 body = (
                     f"<html><body><p>{html.escape(captured.body.decode())}</p>"
@@ -824,6 +857,28 @@ def test_real_browser_request_post_against_local_server(payload_data: str | None
     assert echoed["rawBody"] == (payload_data or "")
 
 
+@pytest.mark.external
+def test_real_browser_request_post_307_reposts_with_empty_body():
+    """Firefox keeps the method on 307 and re-POSTs the target with an empty body."""
+    with _local_post_server() as target:
+        response = client.post(
+            "/v1",
+            json={
+                "cmd": "request.post",
+                "url": f"{target.base_url}/redirect-307",
+                "postData": "tag=a",
+                "maxTimeout": 60000,
+            },
+        )
+
+    posts = [req for req in target.requests if req.method == "POST"]
+    assert [req.path for req in posts] == ["/redirect-307", "/post"]
+    assert posts[0].body == b"tag=a"
+    assert posts[1].body == b""  # the redirect replay drops the form payload
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["solution"]["url"].endswith("/post")
+
+
 def test_real_browser_request_post_with_block_media_against_local_server():
     """Real InvisiblePlaywright POST works alongside blockMedia=True."""
     with _local_post_server() as target:
@@ -875,7 +930,7 @@ async def test_wait_for_and_evaluate_run_after_solve():
 
 @pytest.mark.asyncio
 async def test_custom_wait_for_skips_default():
-    """An explicit wait_for is honored verbatim; no evaluate means no waits at all."""
+    """An explicit wait_for is honored verbatim; with no wait_for and no evaluate there are no waits."""
     dep = fake_dep()
     dep.page.wait_for_function = AsyncMock(return_value=None)
 
@@ -924,7 +979,7 @@ def test_ws_endpoint_route_disabled_and_lazy():
 
     with (
         patch("src.endpoints.BROWSER_WS_HOST", "127.0.0.1"),
-        patch("src.endpoints.start_ws_server", side_effect=fake_start) as start,
+        patch("src.ws.start_ws_server", side_effect=fake_start) as start,
     ):
         response = client.get("/ws_endpoint")
         assert response.status_code == HTTPStatus.OK
@@ -932,7 +987,7 @@ def test_ws_endpoint_route_disabled_and_lazy():
         start.assert_called_once_with(app)
 
         # A second call reuses the running server instead of launching again.
-        with patch("src.endpoints.start_ws_server") as start2:
+        with patch("src.ws.start_ws_server") as start2:
             assert client.get("/ws_endpoint").json() == {"wsEndpoint": "ws://127.0.0.1:1/x"}
         start2.assert_not_called()
 

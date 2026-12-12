@@ -31,7 +31,7 @@ from src.utils import (
     remaining_ms,
 )
 from src.consts import BROWSER_WS_HOST
-from src.ws import start_ws_server, watch_ws_idle
+from src import ws
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -59,21 +59,46 @@ _ws_lock = asyncio.Lock()
 @router.get("/ws_endpoint")
 async def ws_endpoint(request: Request) -> dict[str, str]:
     """Launch the WebSocket browser on first call; 503 when BROWSER_WS_HOST is unset."""
-    server = getattr(request.app.state, "ws_server", None)
-    if server is None:
-        if not BROWSER_WS_HOST:
-            raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
+    if not BROWSER_WS_HOST:
+        raise HTTPException(status_code=503, detail="WebSocket mode is disabled")
+    app = request.app
+    server = ws.current_server(app)
+    launch: asyncio.Task | None = None
+    if server is None or server is ws.LAUNCHING:
         async with _ws_lock:
-            # Two cold callers can both observe None before either locks in
-            # (audit M4): the launch decision is re-made under the lock.
-            server = getattr(request.app.state, "ws_server", None)
+            # The launch decision is re-made under the lock (audit M4); the slot
+            # is marked before leaving the lock so a caller cancelled mid-launch
+            # cannot rewind it (audit M-launch): the task owns the launch and
+            # every waiter follows it through asyncio.shield instead.
+            server = ws.current_server(app)
             if server is None:
-                # ponytail: launch_server is synchronous and takes seconds; keep the loop alive
-                server = await asyncio.to_thread(start_ws_server, request.app)
-        if getattr(request.app.state, "ws_idle_task", None) is None:
-            request.app.state.ws_idle_task = asyncio.create_task(
-                watch_ws_idle(request.app)
-            )
+                app.state.ws_server = ws.LAUNCHING
+                launch = asyncio.create_task(ws.launch_once(app))
+                app.state.ws_launch_task = launch
+            elif server is ws.LAUNCHING:
+                launch = getattr(app.state, "ws_launch_task", None)
+                if launch is None or launch.done():
+                    app.state.ws_server = None
+                    server = None
+                    app.state.ws_server = ws.LAUNCHING
+                    launch = asyncio.create_task(ws.launch_once(app))
+                    app.state.ws_launch_task = launch
+        try:
+            await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            raise HTTPException(
+                status_code=502, detail=f"Browser launch failed: {e}"
+            ) from e
+        server = ws.current_server(app)
+        if server is None or server is ws.LAUNCHING:
+            raise HTTPException(status_code=502, detail="Browser launch failed")
+    watcher = getattr(app.state, "ws_idle_task", None)
+    if watcher is None or watcher.done():
+        # A watcher that died (e.g. a failed close) is replaced on the next
+        # discovery instead of leaving the browser unswept (audit M-watcher).
+        app.state.ws_idle_task = asyncio.create_task(ws.watch_ws_idle(app))
     return {"wsEndpoint": server.ws_endpoint}
 
 
@@ -147,10 +172,18 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
     try:
         wait_expr = request.wait_for or (TURNSTILE_WAIT if request.evaluate else None)
         if wait_expr:
-            await dep.page.wait_for_function(wait_expr, timeout=remaining_ms(timer))
+            budget = remaining_ms(timer)
+            if budget <= 0:
+                raise TimeoutError()
+            await dep.page.wait_for_function(wait_expr, timeout=budget)
         evaluated = None
         if request.evaluate:
-            async with asyncio.timeout(max(0.05, remaining_ms(timer) / 1000)):
+            # Enforce the caller's deadline ourselves: no grace evaluation once
+            # it is spent (the dependency only checks after a failed iteration,
+            # so an unbounded window could evaluate seconds past maxTimeout).
+            if remaining_ms(timer) <= 0:
+                raise TimeoutError()
+            async with asyncio.timeout(remaining_ms(timer) / 1000):
                 # Byparr reads the token so the caller's script does not repeat the lookup.
                 turnstile = await dep.page.evaluate(TURNSTILE_TOKEN_EXPR)
                 evaluated = await dep.page.evaluate(
@@ -204,7 +237,9 @@ async def setup_routes(request: LinkRequest, dep: BrowserDep) -> None:
             if route.request.resource_type in ("image", "media", "font"):
                 await route.abort()
             else:
-                # ponytail: fallback() (not continue_) so the one-shot POST route still runs
+                # ponytail: routes run LIFO, so the one-shot POST handler (registered
+                # later) runs FIRST; fallback() (not continue_) hands control to this
+                # media route after it.
                 await route.fallback()
 
         await dep.page.route("**/*", block_media_route)

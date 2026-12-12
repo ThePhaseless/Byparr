@@ -240,7 +240,7 @@ def get_proxy_config(
         ),
     ] = None,
 ) -> ProxySettings | None:
-    """Per-request proxy overrides the configured proxy for both transports."""
+    """Per-request X-Proxy-* headers override the configured proxy for the HTTP fetch path; the WebSocket launch always uses the configured proxy."""
     if not x_proxy_server:
         x_proxy_server, x_proxy_username, x_proxy_password = PROXY_SERVER, PROXY_USERNAME, PROXY_PASSWORD
     if not x_proxy_server:

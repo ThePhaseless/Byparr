@@ -1,5 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>ThePhaseless/renovate-config"],
-  "packageRules": [{ "matchManagers": ["github-actions"], "pinDigests": false }]
+  "extends": ["local>ThePhaseless/renovate-config"]
 }

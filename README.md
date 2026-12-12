@@ -9,7 +9,7 @@
 
 `POST /v1` distinguishes fetch success from the target's HTTP status: a fetched 404 page returns API HTTP 200 with `status: "ok"` and `solution.status: 404`. Clients checking the target should read `solution.status`, not the outer HTTP code. Navigation failures and timeouts remain API errors.
 
-For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; only the first navigation is state-changing and automatic redirect replays are avoided. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
+For a form submission, send `{"cmd":"request.post","url":"http://127.0.0.1:8010/submit","postData":"tag=a&tag=b&note=a%2Bb"}` to `POST /v1`. `postData` is an already URL-encoded string (omitting it sends an empty form). The request goes through the same Firefox session as a GET: the initial main-frame navigation is rewritten once as a form POST, so a challenge on the destination is still solved by the solver; the solver never re-sends a navigation it already performed. `blockMedia` composes with the POST interception. Read `solution.status` for the final document status. Note on redirects: the rewritten first navigation is never re-sent by the solver, but the **browser** replays redirects on its own — 301/302/303 become GETs, while 307/308 preserve the method and re-POST the target **with an empty body** (the form payload is lost), so avoid POST targets that answer with 307/308. An omitted `cmd` still means GET; unknown commands and GET with nonempty `postData` return `422`.
 
 #### Widget-captcha forms (`wait_for`, `evaluate`, `args`)
 
@@ -40,6 +40,7 @@ There is no origin restriction anywhere: `/v1`, `/load` and `request.post` reach
 | `BROWSER_WS_PORT`     | `0`         | Fixed port for the WebSocket endpoint; `0` picks a free one. |
 | `BROWSER_WS_PATH`     | `byparr`    | Fixed URL path for the WebSocket endpoint; empty picks a random one per launch. |
 | `BROWSER_WS_IDLE_SECONDS` | `1800`  | Close the WebSocket browser after this many seconds with no connected client; the next `/ws_endpoint` call relaunches it. |
+| `BROWSER_IDLE_POLL_SECONDS` | `60` | How often the idle watcher samples client counts; sessions shorter than a poll are invisible to it. |
 | `BROWSER_TIMEZONE`   | None      | Override the browser's timezone with an [IANA](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name, e.g. `Europe/Berlin`, `Asia/Shanghai`. When unset, the timezone is derived from the egress IP. |
 
 #### Browser language
