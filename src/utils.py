@@ -269,6 +269,8 @@ async def get_browser(
             "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
             "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
             "dom.security.https_first": False,
+            # No pings to save, so no pingsender process per browser launch.
+            "toolkit.telemetry.enabled": False,
         },
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
