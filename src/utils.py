@@ -122,7 +122,7 @@ class RememberedLookup[T]:
             self._failures = 0
 
 
-# shortcut: private invisible-core seams (no public parameter in 55.50); tests/utils_test.py guards them, switch to an upstream option if one appears.
+# shortcut: private invisible-core seams (no public parameter in 73.87.0); tests/utils_test.py guards them, switch to an upstream option if one appears.
 discover_egress_ip = RememberedLookup(invisible_geo.discover_egress_ip)
 ensure_geoip_mmdb = RememberedLookup(
     fetch_geoip_database,
