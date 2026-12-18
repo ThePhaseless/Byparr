@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     owui_api_key: str | None = None
     browser_locale: str | None = None
     browser_timezone: str | None = None
+    browser_ws_host: str | None = None
+    browser_ws_port: int = 0
+    browser_ws_path: str = "byparr"
+    browser_ws_idle_seconds: int = 1800
+    browser_idle_poll_seconds: int = 60
 
 
 settings = Settings()
@@ -41,3 +46,8 @@ RETURN_ONLY_COOKIES = settings.return_only_cookies
 OWUI_API_KEY = settings.owui_api_key
 BROWSER_LOCALE = settings.browser_locale
 BROWSER_TIMEZONE = settings.browser_timezone
+BROWSER_WS_HOST = settings.browser_ws_host
+BROWSER_WS_PORT = settings.browser_ws_port
+BROWSER_WS_PATH = settings.browser_ws_path
+BROWSER_WS_IDLE_SECONDS = settings.browser_ws_idle_seconds
+BROWSER_IDLE_POLL_SECONDS = settings.browser_idle_poll_seconds
