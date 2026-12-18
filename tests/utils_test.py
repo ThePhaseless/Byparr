@@ -162,7 +162,8 @@ def test_launches_reuse_one_egress_and_geoip_lookup():
         patch("invisible_core._geo.ip_to_coordinates", return_value=(52.5, 13.4)),
     ):
         results = [
-            prepare_session_geo("Europe/Berlin", None, "de-DE") for _ in range(3)
+            prepare_session_geo("Europe/Berlin", None, "de-DE", seed=1)
+            for _ in range(3)
         ]
 
     ip.assert_called_once_with()
