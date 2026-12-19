@@ -1,7 +1,16 @@
 @echo off
 cd /d "%~dp0"
 
-:: 1. Verificacao e atualizacao automatica via git e uv (apenas se estiver na branch main)
+:: 1. Rotacao leve de log (evita crescimento infinito acima de 1 MB)
+if exist "byparr.log" (
+    for %%A in ("byparr.log") do (
+        if %%~zA GTR 1048576 (
+            powershell -NoProfile -Command "$t = Get-Content 'byparr.log' -Tail 500 -ErrorAction SilentlyContinue; Set-Content 'byparr.log' -Value $t -Encoding UTF8 -ErrorAction SilentlyContinue" >nul 2>&1
+        )
+    )
+)
+
+:: 2. Verificacao e atualizacao automatica via git e uv (apenas se estiver na branch main)
 set CURRENT_BRANCH=
 for /f %%c in ('git branch --show-current 2^>nul') do set CURRENT_BRANCH=%%c
 
@@ -27,5 +36,5 @@ if "%CURRENT_BRANCH%"=="main" (
     )
 )
 
-:: 2. Inicia o servidor Byparr
+:: 3. Inicia o servidor Byparr
 "C:\Program Files\byparr\.venv\Scripts\python.exe" main.py >> byparr.log 2>&1

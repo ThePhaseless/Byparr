@@ -16,6 +16,7 @@ class DynamicSemaphore:
         self._capacity: int = max(1, capacity)
         self._active_count: int = 0
         self._cond: asyncio.Condition | None = None
+        self._wake_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def capacity(self) -> int:
@@ -57,7 +58,9 @@ class DynamicSemaphore:
 
             try:
                 loop = asyncio.get_running_loop()
-                loop.create_task(_wake_waiters())
+                task = loop.create_task(_wake_waiters())
+                self._wake_tasks.add(task)
+                task.add_done_callback(self._wake_tasks.discard)
             except RuntimeError:
                 pass
 
