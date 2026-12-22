@@ -398,3 +398,76 @@ async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
         await utils.warm_up()
 
     assert geoip.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_browser_concurrency_is_capped():
+    """Concurrent get_browser calls never exceed MAX_CONCURRENT_BROWSERS."""
+    active = 0
+    peak = 0
+    completed = 0
+
+    def gated_launcher(**_: object) -> MagicMock:
+        browser = MagicMock()
+        browser.new_context = AsyncMock(return_value=AsyncMock())
+
+        async def enter() -> MagicMock:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            return browser
+
+        async def exit_session(*_: object) -> bool:
+            nonlocal active, completed
+            active -= 1
+            completed += 1
+            return False
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(side_effect=enter)
+        session.__aexit__ = AsyncMock(side_effect=exit_session)
+        return session
+
+    with (
+        patch("src.utils.PROXY_SERVER", "socks5://proxy.test:1080"),
+        patch("src.utils.MAX_CONCURRENT_BROWSERS", 2),
+        patch("src.utils.InvisiblePlaywright", side_effect=gated_launcher),
+    ):
+        await asyncio.gather(*(drain_browser() for _ in range(6)))
+
+    assert completed == 6  # noqa: PLR2004
+    assert peak == 2  # noqa: PLR2004
+
+
+@pytest.mark.asyncio
+async def test_zero_max_concurrent_browsers_disables_cap():
+    """Setting MAX_CONCURRENT_BROWSERS <= 0 allows unthrottled concurrent launches."""
+    entered = 0
+    all_entered = asyncio.Event()
+
+    def unthrottled_launcher(**_: object) -> MagicMock:
+        browser = MagicMock()
+        browser.new_context = AsyncMock(return_value=AsyncMock())
+
+        async def enter() -> MagicMock:
+            nonlocal entered
+            entered += 1
+            if entered == 4:  # noqa: PLR2004
+                all_entered.set()
+            await asyncio.wait_for(all_entered.wait(), timeout=1.0)
+            return browser
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(side_effect=enter)
+        session.__aexit__ = AsyncMock(return_value=False)
+        return session
+
+    with (
+        patch("src.utils.PROXY_SERVER", "socks5://proxy.test:1080"),
+        patch("src.utils.MAX_CONCURRENT_BROWSERS", 0),
+        patch("src.utils.InvisiblePlaywright", side_effect=unthrottled_launcher),
+    ):
+        await asyncio.gather(*(drain_browser() for _ in range(4)))
+
+    assert entered == 4  # noqa: PLR2004

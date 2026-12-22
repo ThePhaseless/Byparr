@@ -373,3 +373,49 @@ async def test_marker_vanishing_mid_navigation_is_not_a_solved_challenge():
         )
 
     assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_networkidle_timeout_is_capped():
+    """Post-DOM networkidle wait uses NETWORKIDLE_TIMEOUT_MS instead of consuming max_timeout."""
+    dep = fake_dep()
+    recorded: list[tuple[str, float]] = []
+    orig_wait = dep.page.wait_for_load_state.side_effect
+
+    def spy_wait(state: str, **kwargs: object) -> None:
+        recorded.append((state, float(kwargs["timeout"])))  # type: ignore[arg-type]
+        orig_wait(state, **kwargs)
+
+    dep.page.wait_for_load_state.side_effect = spy_wait
+
+    with patch("src.endpoints.NETWORKIDLE_TIMEOUT_MS", 3000):
+        await read_item(
+            LinkRequest(url="https://example.test/login", max_timeout=60), dep
+        )
+
+    idle_waits = [t for s, t in recorded if s == "networkidle"]
+    assert idle_waits == [3000.0]
+
+
+@pytest.mark.asyncio
+async def test_zero_networkidle_timeout_uses_full_remaining_budget():
+    """Setting NETWORKIDLE_TIMEOUT_MS <= 0 preserves full remaining_ms timeout."""
+    dep = fake_dep()
+    recorded: list[tuple[str, float]] = []
+    orig_wait = dep.page.wait_for_load_state.side_effect
+
+    def spy_wait(state: str, **kwargs: object) -> None:
+        recorded.append((state, float(kwargs["timeout"])))  # type: ignore[arg-type]
+        orig_wait(state, **kwargs)
+
+    dep.page.wait_for_load_state.side_effect = spy_wait
+
+    with patch("src.endpoints.NETWORKIDLE_TIMEOUT_MS", 0):
+        await read_item(
+            LinkRequest(url="https://example.test/login", max_timeout=60), dep
+        )
+
+    idle_waits = [t for s, t in recorded if s == "networkidle"]
+    min_full_budget_ms = 50_000.0
+    assert len(idle_waits) == 1
+    assert idle_waits[0] > min_full_budget_ms
