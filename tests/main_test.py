@@ -1,7 +1,9 @@
+import asyncio
 import base64
 from http import HTTPStatus
 from json import JSONDecodeError
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx2
 import pytest
@@ -12,9 +14,9 @@ from starlette.testclient import TestClient
 
 from main import app
 from src.challenge import CF_INTERSTITIAL_INDICATORS_SELECTORS
-from src.endpoints import read_item
+from src.endpoints import health_check, read_item
 from src.models import LinkRequest
-from src.utils import BrowserDepClass, TimeoutTimer, remaining_ms
+from src.utils import BrowserDepClass, TimeoutTimer, get_browser, remaining_ms
 
 client = TestClient(app)
 
@@ -163,6 +165,9 @@ def fake_dep(
 ) -> BrowserDepClass:
     """Build a browser dependency pair backed by mocks."""
     page = AsyncMock()
+    page.on = MagicMock()
+    page.remove_listener = MagicMock()
+    page.main_frame = MagicMock(_impl_obj=SimpleNamespace(_event_emitter=MagicMock()))
     page.url = "https://example.test/login"
     page.goto.return_value = MagicMock(
         status=HTTPStatus.OK,
@@ -203,6 +208,53 @@ def fake_dep(
     return BrowserDepClass(page=page, context=context)
 
 
+def emit_page_event(dep: BrowserDepClass, event: str, value: object) -> None:
+    """Send an event to the handler that was registered for it."""
+    handlers = dict(call.args for call in dep.page.on.call_args_list)
+    handlers[event](value)
+
+
+def frame_events(dep: BrowserDepClass) -> MagicMock:
+    """Get the mocked navigation emitter from InvisiblePlaywright's frame."""
+    return dep.page.main_frame._impl_obj._event_emitter  # noqa: SLF001
+
+
+def navigate_main_frame(
+    dep: BrowserDepClass,
+    url: str,
+    *,
+    response: MagicMock | None = None,
+    new_document: bool = False,
+) -> None:
+    """Emit a new-document commit or same-document navigation as Firefox would."""
+    dep.page.url = dep.page.main_frame.url = url
+    event: dict[str, object] = {"url": url}
+    if response is not None:
+        event["newDocument"] = {
+            "request": SimpleNamespace(_object=response.request._impl_obj),  # noqa: SLF001
+        }
+    elif new_document:
+        event["newDocument"] = {}
+    handlers = dict(call.args for call in frame_events(dep).on.call_args_list)
+    handlers["navigated"](event)
+
+
+def mock_document_response(
+    dep: BrowserDepClass, url: str, status: HTTPStatus
+) -> MagicMock:
+    """Build a response for a main-frame navigation."""
+    response = MagicMock(
+        url=url,
+        status=status,
+        headers={"content-type": "text/html"},
+        request=MagicMock(_impl_obj=object()),
+    )
+    response.request.headers = {"user-agent": "UnitTestBrowser/1.0"}
+    response.request.is_navigation_request.return_value = True
+    response.request.frame = dep.page.main_frame
+    return response
+
+
 @pytest.mark.asyncio
 async def test_networkidle_timeout_after_domcontentloaded_returns_content():
     """Pages that never go idle after DOM load must still return their content."""
@@ -226,13 +278,246 @@ async def test_html_is_read_after_a_js_redirect_lands():
     def redirect_while_idling(state: str, **kwargs: object) -> None:
         load_state(state, **kwargs)
         if state == "networkidle":
+            target_url = "https://example.test/article"
             dep.page.content.return_value = "<html><title>Article</title></html>"
+            final_response = mock_document_response(dep, target_url, HTTPStatus.GONE)
+            final_response.headers["x-document"] = "article"
+            emit_page_event(dep, "response", final_response)
+            navigate_main_frame(dep, target_url + "#heading", response=final_response)
+            navigate_main_frame(dep, "https://example.test/history-alias")
+
+            iframe_response = MagicMock(status=HTTPStatus.FORBIDDEN)
+            iframe_response.request.is_navigation_request.return_value = True
+            emit_page_event(dep, "response", iframe_response)
+
+            asset_response = MagicMock(status=HTTPStatus.NOT_FOUND)
+            asset_response.request.is_navigation_request.return_value = False
+            asset_response.request.frame = dep.page.main_frame
+            emit_page_event(dep, "response", asset_response)
 
     dep.page.wait_for_load_state.side_effect = redirect_while_idling
 
     response = await read_item(LinkRequest(url="https://example.test/login"), dep)
 
     assert response.solution.response == "<html><title>Article</title></html>"
+    assert response.solution.status == HTTPStatus.GONE
+    assert response.solution.headers["x-document"] == "article"
+    assert response.solution.url == "https://example.test/history-alias"
+    assert dep.page.remove_listener.call_args_list == dep.page.on.call_args_list
+    events = frame_events(dep)
+    assert events.remove_listener.call_args_list == events.on.call_args_list
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body_kind", ["pdf", "invalid", "unavailable", "stalled", "expired"]
+)
+async def test_pdf_reached_after_html_navigation_uses_its_committed_response(
+    body_kind: str,
+):
+    """A newly reached PDF uses the committed body or falls back to viewer HTML."""
+    dep = fake_dep()
+    pdf_url = "https://example.test/one-time.pdf"
+    pdf_bytes = b"%PDF-1.7\noriginal bytes"
+    viewer_html = "<html><title>PDF viewer</title></html>"
+    pdf_response = mock_document_response(dep, pdf_url, HTTPStatus.OK)
+    pdf_response.headers["content-type"] = "application/pdf"
+    pdf_response.body = AsyncMock(return_value=pdf_bytes)
+
+    async def stall_body() -> None:
+        await asyncio.Event().wait()
+
+    if body_kind == "invalid":
+        pdf_response.body.return_value = b"<html>Not PDF bytes</html>"
+    elif body_kind == "unavailable":
+        pdf_response.body.side_effect = PlaywrightError("Response body unavailable")
+    elif body_kind == "stalled":
+        pdf_response.body.side_effect = stall_body
+
+    def redirect_to_pdf(state: str, **_kwargs: object) -> None:
+        if state == "networkidle":
+            emit_page_event(dep, "response", pdf_response)
+            navigate_main_frame(dep, pdf_url, response=pdf_response)
+            dep.page.content.return_value = viewer_html
+
+    dep.page.wait_for_load_state.side_effect = redirect_to_pdf
+    request = LinkRequest(url=dep.page.url)
+    budget = 0 if body_kind == "expired" else 0.01
+
+    with patch.object(TimeoutTimer, "remaining", return_value=budget):
+        async with asyncio.timeout(1):
+            response = await read_item(request, dep)
+
+    assert response.solution.status == HTTPStatus.OK
+    assert response.solution.url == pdf_url
+    dep.page.request.fetch.assert_not_awaited()
+    if body_kind == "expired":
+        pdf_response.body.assert_not_awaited()
+    else:
+        pdf_response.body.assert_awaited_once()
+    if body_kind == "pdf":
+        assert response.solution.content_type == "application/pdf"
+        assert base64.b64decode(response.solution.response) == pdf_bytes
+    else:
+        assert response.solution.content_type == "text/html"
+        assert response.solution.response == viewer_html
+
+
+@pytest.mark.asyncio
+async def test_pdf_returned_by_goto_preserves_the_existing_fetch():
+    """A PDF returned by goto, including after HTTP redirects, still uses the fetch."""
+    dep = fake_dep()
+    dep.page.url = "https://example.test/manual.pdf"
+    goto_response = dep.page.goto.return_value
+    goto_response.headers["content-type"] = "application/pdf"
+    goto_response.body = AsyncMock()
+    pdf_bytes = b"%PDF-1.7\nrefetched bytes"
+    dep.page.request.fetch.return_value.body = AsyncMock(return_value=pdf_bytes)
+
+    response = await read_item(LinkRequest(url="https://example.test/redirect"), dep)
+
+    dep.page.request.fetch.assert_awaited_once_with(dep.page.url)
+    goto_response.body.assert_not_awaited()
+    assert response.solution.content_type == "application/pdf"
+    assert base64.b64decode(response.solution.response) == pdf_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pending_status", "move_history"),
+    [(HTTPStatus.SERVICE_UNAVAILABLE, False), (HTTPStatus.ACCEPTED, True)],
+)
+async def test_uncommitted_main_frame_response_keeps_the_current_document_status(
+    pending_status: HTTPStatus, *, move_history: bool
+):
+    """A response alone can belong to a pending navigation or a download."""
+    dep = fake_dep()
+    initial_url = dep.page.url
+    initial_response = mock_document_response(dep, initial_url, HTTPStatus.OK)
+    initial_response.headers["x-document"] = "login"
+    pending_response = mock_document_response(
+        dep, "https://example.test/download", pending_status
+    )
+    pending_response.headers["content-disposition"] = "attachment"
+
+    def goto(*_args: object, **_kwargs: object) -> MagicMock:
+        emit_page_event(dep, "response", initial_response)
+        navigate_main_frame(dep, initial_url, response=initial_response)
+        return initial_response
+
+    def respond_without_committing(state: str, **_kwargs: object) -> None:
+        if state == "networkidle":
+            emit_page_event(dep, "response", pending_response)
+            if move_history:
+                navigate_main_frame(dep, pending_response.url)
+
+    dep.page.goto.side_effect = goto
+    dep.page.wait_for_load_state.side_effect = respond_without_committing
+
+    response = await read_item(LinkRequest(url=initial_url), dep)
+
+    assert response.solution.status == HTTPStatus.OK
+    assert response.solution.headers["x-document"] == "login"
+    assert response.solution.url == (
+        pending_response.url if move_history else initial_url
+    )
+    assert response.solution.response == "<html><title>Login</title></html>"
+
+
+@pytest.mark.asyncio
+async def test_new_document_without_an_http_request_does_not_inherit_previous_status():
+    """A blob document has no HTTP status even after an HTTP document loaded."""
+    dep = fake_dep()
+    initial_url = dep.page.url
+    initial_response = mock_document_response(dep, initial_url, HTTPStatus.OK)
+
+    def goto(*_args: object, **_kwargs: object) -> MagicMock:
+        emit_page_event(dep, "response", initial_response)
+        navigate_main_frame(dep, initial_url, response=initial_response)
+        return initial_response
+
+    def navigate_to_blob(state: str, **_kwargs: object) -> None:
+        if state == "networkidle":
+            navigate_main_frame(
+                dep, "blob:https://example.test/1234", new_document=True
+            )
+
+    dep.page.goto.side_effect = goto
+    dep.page.wait_for_load_state.side_effect = navigate_to_blob
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(LinkRequest(url=initial_url), dep)
+
+    assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
+    assert exc.value.detail == "The target did not return an HTTP response"
+
+
+@pytest.mark.asyncio
+async def test_missing_navigation_event_hook_returns_502():
+    """An incompatible browser cannot silently misreport document status."""
+    dep = fake_dep()
+    dep.page.main_frame = MagicMock(_impl_obj=SimpleNamespace())
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(LinkRequest(url=dep.page.url), dep)
+
+    assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
+    dep.page.goto.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit_during", ["cookies", "content"])
+async def test_same_url_commit_during_response_assembly_retries(commit_during: str):
+    """A reload can change the document and response while keeping the same URL."""
+    dep = fake_dep()
+    url = dep.page.url
+    next_response = mock_document_response(dep, url, HTTPStatus.SERVICE_UNAVAILABLE)
+    next_response.headers["x-document"] = "unavailable"
+    next_body = "<html><title>Service unavailable</title></html>"
+
+    def read_cookies(_urls: list[str]) -> list:
+        if commit_during == "cookies" and dep.context.cookies.await_count == 1:
+            emit_page_event(dep, "response", next_response)
+            navigate_main_frame(dep, url, response=next_response)
+        return []
+
+    def read_content() -> str:
+        if commit_during == "content" and dep.page.content.await_count == 1:
+            emit_page_event(dep, "response", next_response)
+            navigate_main_frame(dep, url, response=next_response)
+        return next_body
+
+    dep.context.cookies.side_effect = read_cookies
+    dep.page.content.side_effect = read_content
+
+    response = await read_item(LinkRequest(url=url), dep)
+
+    assert response.solution.status == HTTPStatus.SERVICE_UNAVAILABLE
+    assert response.solution.headers["x-document"] == "unavailable"
+    assert response.solution.url == url
+    assert response.solution.response == next_body
+    assert dep.context.cookies.await_args_list == [call([url]), call([url])]
+
+
+@pytest.mark.asyncio
+async def test_response_snapshot_does_not_retry_after_the_deadline():
+    """A navigation during response assembly cannot extend the request timer."""
+    dep = fake_dep()
+    url = dep.page.url
+    next_response = mock_document_response(dep, url, HTTPStatus.SERVICE_UNAVAILABLE)
+
+    def read_cookies(_urls: list[str]) -> list:
+        emit_page_event(dep, "response", next_response)
+        navigate_main_frame(dep, url, response=next_response)
+        return []
+
+    dep.context.cookies.side_effect = read_cookies
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(LinkRequest(url=url, max_timeout=0), dep)
+
+    assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+    dep.context.cookies.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -248,30 +533,103 @@ async def test_domcontentloaded_timeout_returns_408():
 
 
 @pytest.mark.asyncio
-async def test_unreachable_host_is_a_502_not_a_500():
+@pytest.mark.parametrize("error", ["NS_ERROR_UNKNOWN_HOST", "NS_BINDING_ABORTED"])
+async def test_unreachable_host_is_a_502_not_a_500(error: str):
     """An upstream we cannot reach is a gateway failure, never a Byparr crash."""
     dep = fake_dep()
-    dep.page.goto.side_effect = PlaywrightError("Page.goto: NS_ERROR_UNKNOWN_HOST")
+    dep.page.goto.side_effect = PlaywrightError(f"Page.goto: {error}")
 
     with pytest.raises(HTTPException) as exc:
         await read_item(LinkRequest(url="https://nope.invalid/"), dep)
 
     assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
+    assert dep.page.remove_listener.call_args_list == dep.page.on.call_args_list
+    events = frame_events(dep)
+    assert events.remove_listener.call_args_list == events.on.call_args_list
+
+
+@pytest.mark.parametrize(
+    "target_status",
+    [
+        HTTPStatus.OK,
+        HTTPStatus.BAD_REQUEST,
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.SERVICE_UNAVAILABLE,
+    ],
+)
+def test_solution_status_matches_target_status(target_status: HTTPStatus):
+    """A target HTTP error still yields the page and its original status."""
+    dep = fake_dep()
+    dep.page.goto.return_value.status = target_status
+
+    with patch.dict(app.dependency_overrides, {get_browser: lambda: dep}):
+        response = client.post("/v1", json={"url": "https://example.test/login"})
+
+    assert response.status_code == HTTPStatus.OK
+    result = response.json()
+    assert result["status"] == "ok"
+    assert result["solution"]["status"] == target_status
+    assert result["solution"]["response"] == "<html><title>Login</title></html>"
 
 
 @pytest.mark.asyncio
-async def test_status_is_always_ok_like_flaresolverr():
-    """FlareSolverr hardcodes 200 because Selenium cannot report the real code."""
+@pytest.mark.parametrize(
+    "target_status", [HTTPStatus.NO_CONTENT, HTTPStatus.RESET_CONTENT]
+)
+async def test_http_no_content_is_returned_after_firefox_aborts_navigation(
+    target_status: HTTPStatus,
+):
+    """An aborted document load can still have a successful HTTP response."""
     dep = fake_dep()
-    dep.page.goto.return_value = MagicMock(
-        status=HTTPStatus.FORBIDDEN,
-        headers={"content-type": "text/html"},
-        request=MagicMock(headers={"user-agent": "UnitTestBrowser/1.0"}),
-    )
+    dep.page.url = "about:blank"
+    target_response = dep.page.goto.return_value
+    target_response.url = "https://example.test/no-content"
+    target_response.status = target_status
+    target_response.headers = {"x-document": "empty"}
+    target_response.request.is_navigation_request.return_value = True
+    target_response.request.frame = dep.page.main_frame
+
+    def abort_navigation(*_args: object, **_kwargs: object) -> None:
+        emit_page_event(dep, "response", target_response)
+        message = "Page.goto: NS_BINDING_ABORTED"
+        raise PlaywrightError(message)
+
+    dep.page.goto.side_effect = abort_navigation
 
     response = await read_item(LinkRequest(url="https://example.test/login"), dep)
 
-    assert response.solution.status == HTTPStatus.OK
+    assert response.status == "ok"
+    assert response.solution.status == target_status
+    assert response.solution.url == target_response.url
+    assert response.solution.headers == {"x-document": "empty"}
+    assert response.solution.response == ""
+    dep.context.cookies.assert_awaited_once_with(
+        ["https://example.test/login", target_response.url]
+    )
+    dep.page.content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_http_response_is_a_502():
+    """Avoid claiming the target returned 200 when no HTTP response exists."""
+    dep = fake_dep()
+    dep.page.goto.return_value = None
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(LinkRequest(url="https://example.test/login"), dep)
+
+    assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
+
+
+@pytest.mark.asyncio
+async def test_health_check_uses_the_byparr_result():
+    """The health probe still checks that Byparr can complete a request."""
+    dep = fake_dep()
+    dep.page.goto.return_value.status = HTTPStatus.FORBIDDEN
+
+    response = await health_check(dep)
+
+    assert response.user_agent == "UnitTestBrowser/1.0"
 
 
 def test_exhausted_budget_never_disables_playwright_timeouts():

@@ -60,7 +60,9 @@ class HealthcheckResponse(BaseModel):
 class Solution(BaseModel):
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
     url: str
-    status: int
+    status: int = Field(
+        description="HTTP status of the final target response on success."
+    )
     cookies: list[Cookie] = []
     user_agent: str = ""
     headers: dict[str, Any] = {}
