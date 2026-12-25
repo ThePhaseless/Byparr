@@ -1,12 +1,18 @@
+import json
 import time
 import warnings
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from invisible_playwright.async_api import Error as PlaywrightError
 from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import Route
+from pydantic import ValidationError
 
 from src.challenge import challenge_present, solve_challenge
 from src.content import build_response_content
@@ -56,7 +62,29 @@ async def health_check(sb: BrowserDep):
     return HealthcheckResponse(user_agent=health_check_request.solution.user_agent)
 
 
-@router.post("/v1")
+async def _validate_link_request(raw_request: Request) -> None:
+    """Validate /v1 JSON body before Depends(get_browser) launches a browser."""
+    try:
+        payload = await raw_request.json()
+        LinkRequest.model_validate(payload)
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "json_invalid",
+                    "loc": ("body", exc.pos),
+                    "msg": "JSON decode error",
+                    "input": {},
+                    "ctx": {"error": exc.msg},
+                }
+            ],
+            body=exc.doc,
+        ) from exc
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
+@router.post("/v1", dependencies=[Depends(_validate_link_request)])
 async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
     """Handle POST requests."""
     start_time = int(time.time() * 1000)
@@ -113,13 +141,54 @@ async def setup_routes(request: LinkRequest, dep: BrowserDep) -> None:
     """Install request routes for media blocking."""
     if request.block_media:
 
-        async def block_media_route(route) -> None:
+        async def block_media_route(route: Route) -> None:
             if route.request.resource_type in ("image", "media", "font"):
                 await route.abort()
             else:
-                await route.continue_()
+                await route.fallback()
 
         await dep.page.route("**/*", block_media_route)
+
+
+@asynccontextmanager
+async def _post_navigation_route(
+    dep: BrowserDep,
+    request: LinkRequest,
+) -> AsyncIterator[None]:
+    """Intercept the initial main-frame navigation and rewrite it as a form POST."""
+    if request.cmd != "request.post":
+        yield
+        return
+
+    handled = False
+
+    async def post_route(route: Route) -> None:
+        nonlocal handled
+        if (
+            not handled
+            and route.request.is_navigation_request()
+            and route.request.frame == dep.page.main_frame
+        ):
+            handled = True
+            headers = {
+                k: v
+                for k, v in route.request.headers.items()
+                if k.lower() not in ("content-type", "content-length")
+            }
+            headers["content-type"] = "application/x-www-form-urlencoded"
+            await route.continue_(
+                method="POST",
+                post_data=request.post_data or "",
+                headers=headers,
+            )
+            return
+        await route.fallback()
+
+    await dep.page.route("**/*", post_route)
+    try:
+        yield
+    finally:
+        await dep.page.unroute("**/*", post_route)
 
 
 async def _navigate_and_solve(
@@ -128,7 +197,8 @@ async def _navigate_and_solve(
     timer: TimeoutTimer,
 ) -> object:
     """Navigate to the URL, solve a challenge if one is up, then wait for network idle."""
-    page_request = await dep.page.goto(request.url, timeout=remaining_ms(timer))
+    async with _post_navigation_route(dep, request):
+        page_request = await dep.page.goto(request.url, timeout=remaining_ms(timer))
     await dep.page.wait_for_load_state(
         state="domcontentloaded", timeout=remaining_ms(timer)
     )
