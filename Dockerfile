@@ -58,13 +58,14 @@ RUN mkdir -p /cache &&\
     uv run python -m invisible_playwright fetch &&\
     uv cache clean &&\
     apt-get clean &&\
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* &&\
+    # chmod in the layer that creates the files: a later chmod copies them all again
+    mkdir -p /home/byparr &&\
+    chmod -R a+rwX /cache /home/byparr
 
 COPY . .
 
-RUN mkdir -p /home/byparr &&\
-    chmod -R o+rX /app &&\
-    chmod -R a+rwX /cache /home/byparr
+RUN chmod -R o+rX /app
 
 FROM app AS test
 RUN \
