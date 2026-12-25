@@ -4,7 +4,9 @@ import math
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Annotated, NamedTuple, cast
+from weakref import WeakKeyDictionary
 
 from fastapi import Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
@@ -18,6 +20,7 @@ from src.consts import (
     BROWSER_LOCALE,
     BROWSER_TIMEZONE,
     LOG_LEVEL,
+    MAX_CONCURRENT_BROWSERS,
     PROXY_PASSWORD,
     PROXY_SERVER,
     PROXY_USERNAME,
@@ -173,6 +176,22 @@ async def get_browser_geo() -> BrowserGeo:
 
 _warm_lock = asyncio.Lock()
 _warmed = False
+_browser_semaphores: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]
+] = WeakKeyDictionary()
+
+
+def _browser_slot() -> AbstractAsyncContextManager[object]:
+    """Limit concurrent browser launches per event loop when MAX_CONCURRENT_BROWSERS > 0."""
+    limit = MAX_CONCURRENT_BROWSERS
+    if limit <= 0:
+        return nullcontext()
+    loop = asyncio.get_running_loop()
+    entry = _browser_semaphores.get(loop)
+    if entry is None or entry[0] != limit:
+        entry = (limit, asyncio.Semaphore(limit))
+        _browser_semaphores[loop] = entry
+    return entry[1]
 
 
 def _warm_geoip_database() -> None:
@@ -257,19 +276,22 @@ async def get_browser(
     else:
         timezone, locale, _ = await get_browser_geo()
 
-    async with InvisiblePlaywright(
-        headless=True,
-        proxy=proxy_config,
-        humanize=True,
-        locale=locale,
-        timezone=timezone,
-        extra_prefs={
-            "devtools.jsonview.enabled": False,
-            "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
-            "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
-            "dom.security.https_first": False,
-        },
-    ) as browser_raw:
+    async with (
+        _browser_slot(),
+        InvisiblePlaywright(
+            headless=True,
+            proxy=proxy_config,
+            humanize=True,
+            locale=locale,
+            timezone=timezone,
+            extra_prefs={
+                "devtools.jsonview.enabled": False,
+                "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
+                "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
+                "dom.security.https_first": False,
+            },
+        ) as browser_raw,
+    ):
         # InvisiblePlaywright yields a Browser instance
         browser = cast("Browser", browser_raw)
         context = await browser.new_context()

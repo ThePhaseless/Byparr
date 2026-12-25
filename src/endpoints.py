@@ -9,6 +9,7 @@ from invisible_playwright.async_api import Error as PlaywrightError
 from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from src.challenge import challenge_present, solve_challenge
+from src.consts import NETWORKIDLE_TIMEOUT_MS
 from src.content import build_response_content
 from src.models import (
     HealthcheckResponse,
@@ -140,9 +141,12 @@ async def _navigate_and_solve(
 
 
 async def _wait_for_networkidle(dep: BrowserDep, timer: TimeoutTimer) -> None:
-    """Wait for network idle, tolerating post-DOM-load stalls."""
+    """Wait briefly for network idle, tolerating post-DOM-load stalls."""
+    timeout_ms = remaining_ms(timer)
+    if NETWORKIDLE_TIMEOUT_MS > 0:
+        timeout_ms = min(timeout_ms, float(NETWORKIDLE_TIMEOUT_MS))
     try:
-        await dep.page.wait_for_load_state("networkidle", timeout=remaining_ms(timer))
+        await dep.page.wait_for_load_state("networkidle", timeout=timeout_ms)
     except PlaywrightTimeoutError:
         logger.info(
             "networkidle timed out after domcontentloaded; continuing with loaded page"
