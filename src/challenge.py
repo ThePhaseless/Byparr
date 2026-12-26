@@ -62,8 +62,10 @@ async def click_checkbox(page: Page) -> bool:
     await page.mouse.move(box["x"] + CHECKBOX_INSET, box["y"] + box["height"] / 2)
     try:
         await page.mouse.down()
-    finally:
+    except PlaywrightError:
         await page.mouse.up()
+        raise
+    await page.mouse.up()
     return True
 
 

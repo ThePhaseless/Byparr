@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from http import HTTPStatus
 from json import JSONDecodeError
@@ -255,6 +256,81 @@ async def test_unreachable_host_is_a_502_not_a_500():
 
     with pytest.raises(HTTPException) as exc:
         await read_item(LinkRequest(url="https://nope.invalid/"), dep)
+
+    assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
+
+
+async def never(*_args: object, **_kwargs: object) -> None:
+    """Hang like a call into a page whose JS thread is blocked."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["route", "count", "mouse", "cookies", "content"])
+async def test_blocked_page_returns_408(call: str):
+    """No page call may outlast maxTimeout, whichever one the page blocks."""
+    dep = fake_dep(
+        challenged=call == "mouse",
+        widget_box={"x": 100.0, "y": 200.0, "width": 300.0, "height": 60.0},
+    )
+    if call == "count":
+        dep.page.locator = MagicMock(return_value=MagicMock(count=never))
+    elif call == "mouse":
+        dep.page.mouse.down.side_effect = never
+        dep.page.mouse.up.side_effect = never
+    elif call == "cookies":
+        dep.context.cookies.side_effect = never
+    else:
+        getattr(dep.page, call).side_effect = never
+
+    request = LinkRequest(
+        url="https://example.test/login", max_timeout=1, block_media=True
+    )
+    with patch("src.endpoints.RESPONSE_GRACE", 0):
+        task = asyncio.create_task(read_item(request, dep))
+        done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        task.cancel()
+        pytest.fail("still running after 5 s")
+
+    error = task.exception()
+    assert isinstance(error, HTTPException)
+    assert error.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_networkidle_using_the_whole_budget_still_returns_content():
+    """The deadline leaves room to read a page that idled through its budget."""
+    dep = fake_dep()
+
+    async def idle_out(state: str, **kwargs: float) -> None:
+        if state == "networkidle":
+            await asyncio.sleep(kwargs["timeout"] / 1000)
+            message = "load state wait timed out"
+            raise PlaywrightTimeoutError(message)
+
+    async def slow_content() -> str:
+        await asyncio.sleep(0.2)
+        return "<html></html>"
+
+    dep.page.wait_for_load_state.side_effect = idle_out
+    dep.page.content.side_effect = slow_content
+
+    response = await read_item(
+        LinkRequest(url="https://example.test/login", max_timeout=1), dep
+    )
+
+    assert response.solution.response == "<html></html>"
+
+
+@pytest.mark.asyncio
+async def test_browser_dying_after_navigation_is_a_502_not_a_500():
+    """A browser lost while its cookies are read is a gateway failure too."""
+    dep = fake_dep()
+    dep.context.cookies.side_effect = PlaywrightError("the pipe is closed")
+
+    with pytest.raises(HTTPException) as exc:
+        await read_item(LinkRequest(url="https://example.test/login"), dep)
 
     assert exc.value.status_code == HTTPStatus.BAD_GATEWAY
 

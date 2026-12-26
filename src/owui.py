@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from hmac import compare_digest
 from typing import Annotated
 
@@ -15,6 +16,8 @@ from src.consts import OWUI_API_KEY
 from src.utils import BrowserDepClass, get_browser, logger
 
 router = APIRouter(tags=["Open WebUI"])
+
+EXTRACT_TIMEOUT = 30
 
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
@@ -68,9 +71,10 @@ async def load_urls(
                 await dep.page.wait_for_load_state("networkidle", timeout=15_000)
             except PlaywrightTimeoutError:
                 logger.debug("networkidle timed out for %s; extracting anyway", url)
-            content = await _extract_content(dep.page)
+            async with asyncio.timeout(EXTRACT_TIMEOUT):
+                content = await _extract_content(dep.page)
         except Exception as exc:
-            logger.warning("Failed to load %s: %s", url, exc)
+            logger.warning("Failed to load %s: %r", url, exc)
             content = ""
         results.append(LoadResult(page_content=content, metadata={"source": url}))
     return results

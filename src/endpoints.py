@@ -1,3 +1,4 @@
+import asyncio
 import time
 import warnings
 from http import HTTPStatus
@@ -28,6 +29,8 @@ warnings.filterwarnings("ignore", category=SyntaxWarning)
 
 
 router = APIRouter()
+
+RESPONSE_GRACE = 2
 
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
@@ -63,10 +66,20 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
     timer = TimeoutTimer(duration=request.max_timeout)
     request.url = request.url.replace('"', "").strip()
 
-    await setup_routes(request, dep)
-
     try:
-        page_request = await _navigate_and_solve(dep, request, timer)
+        async with asyncio.timeout(request.max_timeout + RESPONSE_GRACE):
+            await setup_routes(request, dep)
+            page_request = await _navigate_and_solve(dep, request, timer)
+
+            cookie_urls = [request.url]
+            if dep.page.url and dep.page.url not in cookie_urls:
+                cookie_urls.append(dep.page.url)
+            cookies = await dep.context.cookies(cookie_urls)
+            content_type, response_content = await build_response_content(
+                dep.page,
+                request,
+                page_request,
+            )
     except (TimeoutError, PlaywrightTimeoutError) as e:
         logger.error("Timed out while loading the page or solving the challenge")
         raise HTTPException(
@@ -79,16 +92,6 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
             status_code=502,
             detail=f"Could not reach the target: {e}",
         ) from e
-
-    cookie_urls = [request.url]
-    if dep.page.url and dep.page.url not in cookie_urls:
-        cookie_urls.append(dep.page.url)
-    cookies = await dep.context.cookies(cookie_urls)
-    content_type, response_content = await build_response_content(
-        dep.page,
-        request,
-        page_request,
-    )
 
     user_agent = (
         page_request.request.headers.get("user-agent") or "" if page_request else ""
