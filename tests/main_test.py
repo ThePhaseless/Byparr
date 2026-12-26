@@ -373,3 +373,72 @@ async def test_marker_vanishing_mid_navigation_is_not_a_solved_challenge():
         )
 
     assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-image"
+
+
+def show_image(
+    dep: BrowserDepClass, content_type: str, read_error: Exception | None = None
+) -> None:
+    """Make the page an image document whose bytes the in-page read returns."""
+    encoded = base64.b64encode(PNG_BYTES).decode("ascii")
+
+    async def evaluate(script: str) -> str | list[str]:
+        if script == "document.contentType":
+            return content_type
+        if read_error:
+            raise read_error
+        return [content_type, encoded]
+
+    dep.page.evaluate = AsyncMock(side_effect=evaluate)
+
+
+@pytest.mark.asyncio
+async def test_image_url_returns_the_image_bytes():
+    """An image URL returns its bytes as base64 with its type, not the viewer HTML."""
+    dep = fake_dep()
+    dep.page.goto.return_value.headers = {"content-type": "image/png"}
+    show_image(dep, "image/png")
+
+    response = await read_item(LinkRequest(url="https://example.test/a.png"), dep)
+
+    dep.page.wait_for_load_state.assert_not_called()  # never fires for images
+    assert response.solution.content_type == "image/png"
+    assert base64.b64decode(response.solution.response) == PNG_BYTES
+
+
+@pytest.mark.asyncio
+async def test_image_behind_a_challenge_returns_the_image_bytes():
+    """After a challenge the navigation response is the interstitial's HTML."""
+    dep = fake_dep()
+    show_image(dep, "image/webp")
+
+    response = await read_item(LinkRequest(url="https://example.test/a.webp"), dep)
+
+    assert response.solution.content_type == "image/webp"
+    assert base64.b64decode(response.solution.response) == PNG_BYTES
+
+
+@pytest.mark.asyncio
+async def test_html_page_still_returns_html():
+    """A normal page is untouched by the image branch."""
+    dep = fake_dep()
+    show_image(dep, "text/html")
+
+    response = await read_item(LinkRequest(url="https://example.test/login"), dep)
+
+    assert response.solution.content_type == "text/html"
+    assert response.solution.response == "<html><title>Login</title></html>"
+
+
+@pytest.mark.asyncio
+async def test_failed_image_read_falls_back_to_html():
+    """When the bytes cannot be read, the viewer HTML is returned."""
+    dep = fake_dep()
+    show_image(dep, "image/jpeg", read_error=PlaywrightError("gone"))
+
+    response = await read_item(LinkRequest(url="https://example.test/a.jpg"), dep)
+
+    assert response.solution.content_type == "text/html"
+    assert response.solution.response == "<html><title>Login</title></html>"
