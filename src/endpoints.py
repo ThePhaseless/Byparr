@@ -30,8 +30,6 @@ warnings.filterwarnings("ignore", category=SyntaxWarning)
 
 router = APIRouter()
 
-RESPONSE_GRACE = 2
-
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
 
@@ -66,20 +64,21 @@ async def read_item(request: LinkRequest, dep: BrowserDep) -> LinkResponse:
     timer = TimeoutTimer(duration=request.max_timeout)
     request.url = request.url.replace('"', "").strip()
 
-    try:
-        async with asyncio.timeout(request.max_timeout + RESPONSE_GRACE):
-            await setup_routes(request, dep)
-            page_request = await _navigate_and_solve(dep, request, timer)
+    await setup_routes(request, dep)
 
-            cookie_urls = [request.url]
-            if dep.page.url and dep.page.url not in cookie_urls:
-                cookie_urls.append(dep.page.url)
-            cookies = await dep.context.cookies(cookie_urls)
-            content_type, response_content = await build_response_content(
-                dep.page,
-                request,
-                page_request,
-            )
+    try:
+        page_request = await _navigate_and_solve(dep, request, timer)
+        await _wait_for_networkidle(dep, timer)
+
+        cookie_urls = [request.url]
+        if dep.page.url and dep.page.url not in cookie_urls:
+            cookie_urls.append(dep.page.url)
+        cookies = await dep.context.cookies(cookie_urls)
+        content_type, response_content = await build_response_content(
+            dep.page,
+            request,
+            page_request,
+        )
     except (TimeoutError, PlaywrightTimeoutError) as e:
         logger.error("Timed out while loading the page or solving the challenge")
         raise HTTPException(
@@ -130,15 +129,16 @@ async def _navigate_and_solve(
     request: LinkRequest,
     timer: TimeoutTimer,
 ) -> object:
-    """Navigate to the URL, solve a challenge if one is up, then wait for network idle."""
+    """Navigate to the URL and solve a challenge if one is up."""
     page_request = await dep.page.goto(request.url, timeout=remaining_ms(timer))
     await dep.page.wait_for_load_state(
         state="domcontentloaded", timeout=remaining_ms(timer)
     )
 
-    if await challenge_present(dep.page):
+    async with asyncio.timeout(timer.remaining()):
+        challenged = await challenge_present(dep.page)
+    if challenged:
         await solve_challenge(dep.page, timer)
-    await _wait_for_networkidle(dep, timer)
     return page_request
 
 

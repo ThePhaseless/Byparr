@@ -1,4 +1,3 @@
-import asyncio
 from http import HTTPStatus
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -79,10 +78,7 @@ def fake_dep(*, html: str = ARTICLE_HTML) -> BrowserDepClass:
     page = AsyncMock()
     page.goto.return_value = MagicMock()
     page.content.return_value = html
-    page.locator = MagicMock()
-    page.locator.return_value.inner_text = AsyncMock(
-        return_value="line one\n\nline two"
-    )
+    page.evaluate.return_value = "line one\n\nline two"
 
     def wait_for_load_state(state: str, **_kwargs: object) -> None:
         if state == "networkidle":
@@ -120,18 +116,13 @@ async def test_extraction_falls_back_to_innertext():
 async def test_loop_continues_after_a_blocked_page():
     """A page that never answers yields empty content and the loop goes on."""
     dep = fake_dep(html="<html><body></body></html>")
+    dep.page.evaluate.side_effect = [
+        PlaywrightTimeoutError("no response"),
+        "second page",
+    ]
 
-    async def inner_text() -> str:
-        if dep.page.goto.await_count == 1:
-            await asyncio.Event().wait()
-        return "second page"
-
-    dep.page.locator.return_value.inner_text = inner_text
-
-    with patch("src.owui.EXTRACT_TIMEOUT", 0.1):
-        async with asyncio.timeout(5):
-            results = await load_urls(
-                LoadRequest(urls=["https://a.test", "https://b.test"]), None, dep
-            )
+    results = await load_urls(
+        LoadRequest(urls=["https://a.test", "https://b.test"]), None, dep
+    )
 
     assert [result.page_content for result in results] == ["", "second page"]

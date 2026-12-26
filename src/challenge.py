@@ -1,5 +1,5 @@
 import time
-from asyncio import sleep
+from asyncio import sleep, timeout
 from contextlib import suppress
 
 from invisible_playwright.async_api import Error as PlaywrightError
@@ -91,29 +91,22 @@ async def solve_challenge(page: Page, timer: TimeoutTimer) -> None:
     logger.info("Challenge detected, waiting for it to clear...")
     clicks = 0
     next_click = 0.0
-    while True:
-        if await challenge_is_gone(page):
-            logger.debug("Challenge cleared.")
-            if clicks:
-                await sleep(min(CLICK_SETTLE, timer.remaining()))
-            return
+    async with timeout(timer.remaining()):
+        while not await challenge_is_gone(page):
+            if time.perf_counter() >= next_click:
+                landed = False
+                with suppress(PlaywrightError, PlaywrightTimeoutError):
+                    landed = not await checkbox_already_answered(
+                        page
+                    ) and await click_checkbox(page)
+                if landed:
+                    clicks += 1
+                    logger.info("Clicked the challenge checkbox (attempt %d).", clicks)
+                next_click = time.perf_counter() + (
+                    CLICK_COOLDOWN if landed else PROBE_INTERVAL
+                )
+            await sleep(POLL_INTERVAL)
 
-        if time.perf_counter() >= next_click:
-            landed = False
-            with suppress(PlaywrightError, PlaywrightTimeoutError):
-                landed = not await checkbox_already_answered(
-                    page
-                ) and await click_checkbox(page)
-            if landed:
-                clicks += 1
-                logger.info("Clicked the challenge checkbox (attempt %d).", clicks)
-            next_click = time.perf_counter() + (
-                CLICK_COOLDOWN if landed else PROBE_INTERVAL
-            )
-
-        if timer.remaining() <= 0:
-            break
-        await sleep(POLL_INTERVAL)
-
-    message = "Challenge still present when the request budget ran out"
-    raise TimeoutError(message)
+    logger.debug("Challenge cleared.")
+    if clicks:
+        await sleep(min(CLICK_SETTLE, timer.remaining()))

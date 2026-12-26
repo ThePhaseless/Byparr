@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from hmac import compare_digest
 from typing import Annotated
 
@@ -16,8 +15,6 @@ from src.consts import OWUI_API_KEY
 from src.utils import BrowserDepClass, get_browser, logger
 
 router = APIRouter(tags=["Open WebUI"])
-
-EXTRACT_TIMEOUT = 30
 
 BrowserDep = Annotated[BrowserDepClass, Depends(get_browser)]
 
@@ -46,7 +43,7 @@ async def _extract_content(page: Page) -> str:
     article = trafilatura.extract(await page.content())
     if article:
         return article
-    result = await page.locator("body").inner_text()
+    result = await page.evaluate("document.body.innerText")
     return "\n".join(line.strip() for line in result.splitlines() if line.strip())
 
 
@@ -71,10 +68,9 @@ async def load_urls(
                 await dep.page.wait_for_load_state("networkidle", timeout=15_000)
             except PlaywrightTimeoutError:
                 logger.debug("networkidle timed out for %s; extracting anyway", url)
-            async with asyncio.timeout(EXTRACT_TIMEOUT):
-                content = await _extract_content(dep.page)
+            content = await _extract_content(dep.page)
         except Exception as exc:
-            logger.warning("Failed to load %s: %r", url, exc)
+            logger.warning("Failed to load %s: %s", url, exc)
             content = ""
         results.append(LoadResult(page_content=content, metadata={"source": url}))
     return results
