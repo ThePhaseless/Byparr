@@ -23,14 +23,6 @@ from src.consts import (
     PROXY_USERNAME,
 )
 
-solver_logger = logging.getLogger("playwright_captcha")
-solver_logger.handlers.clear()
-if LOG_LEVEL == logging.DEBUG:
-    solver_logger.addHandler(logging.StreamHandler())
-    solver_logger.setLevel(LOG_LEVEL)
-else:
-    solver_logger.handlers.append(logging.NullHandler())
-
 logger = logging.getLogger("uvicorn.error")
 logger.setLevel(LOG_LEVEL)
 if len(logger.handlers) == 0:

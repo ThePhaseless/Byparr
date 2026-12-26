@@ -3,35 +3,12 @@ revision = 5
 requires-python = "==3.15.*"
 
 [[package]]
-name = "2captcha-python-async"
-version = "1.5.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "aiofiles" },
-    { name = "httpx" },
-    { name = "requests" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b4/b0/667b5e7d345c4765a4b75dce8a6e50b2e5c4fb46f70a8752319a7938edd7/2captcha_python_async-1.5.1.tar.gz", hash = "sha256:c9d5b73ddac23a8bcdc1b96b075f7165945c0d79836f8370d3802d9c58ab3236", size = 32930, upload-time = "2025-07-12T17:05:12.805Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/d9/c0dda42c84c87f592dc853d0dfaedd30cc66800b6f104003db02364581aa/2captcha_python_async-1.5.1-py3-none-any.whl", hash = "sha256:44ee4d3f8152831c6f1b6103acdb8c2d59f0cc9bbc5ddb7e389adf66359d638f", size = 27647, upload-time = "2025-07-12T17:05:11.402Z" },
-]
-
-[[package]]
 name = "agent-detector"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b3/92/2c3e2ad5ce9683876729034082af19cfb3fbafd1c298b22a0b0c10ecfdc5/agent_detector-2.0.0.tar.gz", hash = "sha256:19c8ae185dbdca23c24abdcd8ac2cf58b8e84dc284c6f6db536656601f9ffc3f", size = 55094, upload-time = "2026-09-02T14:19:51.88Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/72/15/504337e302d070bd2ff2f39418bb17d2ad73c662c403a4f37cb4e5c5b237/agent_detector-2.0.0-py3-none-any.whl", hash = "sha256:22c6a1c9c23894a12f55aea625f060b8d3330fba774de72d02d5442bb580417f", size = 9352, upload-time = "2026-09-02T14:19:50.971Z" },
-]
-
-[[package]]
-name = "aiofiles"
-version = "25.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/41/c3/534eac40372d8ee36ef40df62ec129bee4fdb5ad9706e58a29be53b2c970/aiofiles-25.1.0.tar.gz", hash = "sha256:a8d728f0a29de45dc521f18f07297428d56992a742f0cd2701ba86e44d23d5b2", size = 46354, upload-time = "2025-10-09T20:51:04.358Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/8a/340a1555ae33d7354dbca4faa54948d76d89a27ceef032c8c3bc661d003e/aiofiles-25.1.0-py3-none-any.whl", hash = "sha256:abe311e527c862958650f9438e859c1fa7568a141b22abcd015e120e86a85695", size = 14668, upload-time = "2025-10-09T20:51:03.174Z" },
 ]
 
 [[package]]
@@ -81,7 +58,6 @@ dependencies = [
     { name = "fastapi", extra = ["standard"] },
     { name = "invisible-playwright" },
     { name = "playwright" },
-    { name = "playwright-captcha" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "trafilatura" },
@@ -107,7 +83,6 @@ requires-dist = [
     { name = "fastapi", extras = ["standard"], specifier = "==0.162.*" },
     { name = "invisible-playwright", specifier = ">=0.15.0" },
     { name = "playwright", specifier = "==1.64.*" },
-    { name = "playwright-captcha", specifier = "==0.1.*" },
     { name = "pydantic", specifier = "==2.*" },
     { name = "pydantic-settings", specifier = "==2.*" },
     { name = "trafilatura", specifier = "==2.3.*" },
@@ -953,18 +928,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/33/87/8ff7af99387ee72ae9b46a66ece7a0c0aa63f73320ecf6dd3dd087fa840a/playwright-1.64.1-py3-none-win32.whl", hash = "sha256:d3c48b31da426c2f3562d0919cb9ea4e5415f6dbd29d7211fa4d66cca24fbd2f", size = 38801828, upload-time = "2026-10-22T16:30:23.154Z" },
     { url = "https://files.pythonhosted.org/packages/96/0a/64db6851aa1852a4f76be28eea71d4e2bf9f3ce493ee2e66939426729046/playwright-1.64.1-py3-none-win_amd64.whl", hash = "sha256:5e240a79464434c9260957b9ef59a5808e02e96e3fcabdc717fd7485260b9730", size = 38801836, upload-time = "2026-10-22T16:30:28.092Z" },
     { url = "https://files.pythonhosted.org/packages/c5/4b/d7ddde9467a5fcfe6a0d3c954732332e98a4f4a9025fd42c8d091c16e5f9/playwright-1.64.1-py3-none-win_arm64.whl", hash = "sha256:983ccd085453ea5a7588193657fc349a6ffbf7bf7ba663fd58dc81e4aa3af9d9", size = 34693875, upload-time = "2026-10-22T16:30:32.724Z" },
-]
-
-[[package]]
-name = "playwright-captcha"
-version = "0.1.5"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "2captcha-python-async" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/4c/f63020c05371e750fc625844033bd37947833296c69040b9cfd830df7136/playwright_captcha-0.1.5.tar.gz", hash = "sha256:ac2b772f9a3fc0381bfb2702981a9403e4d04368fba40d748f55b0a0a115b9cd", size = 42926, upload-time = "2026-05-21T11:10:42.526Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/1a/803f05cc2b6990522a7cede97a6749d84fd29a1b32111bc55f2d2d1f831c/playwright_captcha-0.1.5-py3-none-any.whl", hash = "sha256:3ce30ca0e76f1a521c8a71e90f3b434b57af7ab7543f0293bdc10a3e21d846a8", size = 66494, upload-time = "2026-05-21T11:10:41.232Z" },
 ]
 
 [[package]]

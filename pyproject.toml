@@ -11,7 +11,6 @@ dependencies = [
     "fastapi[standard]==0.162.*",
     "invisible-playwright>=0.15.0",
     "playwright==1.64.*",
-    "playwright-captcha==0.1.*",
     "pydantic==2.*",
     "pydantic-settings==2.*",
     "trafilatura==2.3.*",

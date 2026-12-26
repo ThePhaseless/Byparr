@@ -1,4 +1,5 @@
 import base64
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from json import JSONDecodeError
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,10 +12,10 @@ from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutErro
 from starlette.testclient import TestClient
 
 from main import app
-from src.challenge import CF_INTERSTITIAL_INDICATORS_SELECTORS
+from src.challenge import CF_INTERSTITIAL_SELECTOR, challenge_present
 from src.endpoints import read_item
 from src.models import LinkRequest
-from src.utils import BrowserDepClass, TimeoutTimer, remaining_ms
+from src.utils import BrowserDepClass, TimeoutTimer, get_browser, remaining_ms
 
 client = TestClient(app)
 
@@ -175,7 +176,7 @@ def fake_dep(
 
     def count_for(selector: str) -> int:
         """Answer the marker check from the script, else from `challenged`."""
-        if selector not in CF_INTERSTITIAL_INDICATORS_SELECTORS or not remaining:
+        if selector != CF_INTERSTITIAL_SELECTOR or not remaining:
             return 1 if challenged else 0
         return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
@@ -373,3 +374,42 @@ async def test_marker_vanishing_mid_navigation_is_not_a_solved_challenge():
         )
 
     assert exc.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_only_a_real_interstitial_counts_as_a_challenge():
+    """Lookalike markup on a normal page is not a challenge (#476)."""
+    documents = {
+        '<script src="/cdn-cgi/challenge-platform/scripts/precursor/main.js"></script>': False,
+        '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=1"></script>': True,
+        '<form id="challenge-form" action="/?__cf_chl_f_tk=token"></form>': True,
+        '<form id="challenge-form" action="/submit-solution"></form>': False,
+    }
+    detected = {}
+    async with asynccontextmanager(get_browser)() as dep:
+        for html in documents:
+            await dep.page.set_content(html)
+            detected[html] = await challenge_present(dep.page)
+
+    assert detected == documents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "Locator.count: Execution context was destroyed, most likely because of a navigation",
+            False,
+        ),
+        ("Target page, context or browser has been closed", True),
+    ],
+)
+async def test_failed_marker_read_is_a_challenge_unless_navigating(
+    message: str, *, expected: bool
+):
+    """Only a navigation in progress reads as the challenge being gone."""
+    page = MagicMock()
+    page.locator.return_value.count = AsyncMock(side_effect=PlaywrightError(message))
+
+    assert await challenge_present(page) is expected
