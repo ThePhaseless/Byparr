@@ -129,6 +129,11 @@ async def _navigate_and_solve(
 ) -> object:
     """Navigate to the URL, solve a challenge if one is up, then wait for network idle."""
     page_request = await dep.page.goto(request.url, timeout=remaining_ms(timer))
+    if page_request and page_request.headers.get("content-type", "").startswith(
+        "image/"
+    ):
+        # An image document never fires domcontentloaded, and a challenge is HTML.
+        return page_request
     await dep.page.wait_for_load_state(
         state="domcontentloaded", timeout=remaining_ms(timer)
     )
