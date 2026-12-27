@@ -2,7 +2,7 @@
 [project]
 authors = [{ name = "ThePhaseless", email = "kukubaorch@gmail.com" }]
 license = { text = "LICENSE" }
-requires-python = "==3.14.*"
+requires-python = "==3.15.*"
 name = "Byparr"
 version = "0.1.0"
 description = "API for getting cookies for Cloudflare challenges"
@@ -11,7 +11,6 @@ dependencies = [
     "fastapi[standard]==0.162.*",
     "invisible-playwright>=0.15.0",
     "playwright==1.64.*",
-    "playwright-captcha==0.1.*",
     "pydantic==2.*",
     "pydantic-settings==2.*",
     "trafilatura==2.3.*",

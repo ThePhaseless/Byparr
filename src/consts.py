@@ -19,10 +19,10 @@ class Settings(BaseSettings):
     block_media: bool = False
     return_only_cookies: bool = False
     max_concurrent_browsers: int = 3
-    networkidle_timeout_ms: int = 3000
     owui_api_key: str | None = None
     browser_locale: str | None = None
     browser_timezone: str | None = None
+    browser_telemetry: bool = True
 
 
 settings = Settings()
@@ -39,9 +39,9 @@ PORT = settings.port
 
 BLOCK_MEDIA = settings.block_media
 RETURN_ONLY_COOKIES = settings.return_only_cookies
-MAX_CONCURRENT_BROWSERS = settings.max_concurrent_browsers
-NETWORKIDLE_TIMEOUT_MS = settings.networkidle_timeout_ms
 
+MAX_CONCURRENT_BROWSERS = settings.max_concurrent_browsers
 OWUI_API_KEY = settings.owui_api_key
 BROWSER_LOCALE = settings.browser_locale
 BROWSER_TIMEZONE = settings.browser_timezone
+BROWSER_TELEMETRY = settings.browser_telemetry

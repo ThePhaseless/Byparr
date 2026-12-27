@@ -4,9 +4,8 @@ import math
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import nullcontext
 from typing import Annotated, NamedTuple, cast
-from weakref import WeakKeyDictionary
 
 from fastapi import Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
@@ -18,6 +17,7 @@ from tzlocal import get_localzone_name
 
 from src.consts import (
     BROWSER_LOCALE,
+    BROWSER_TELEMETRY,
     BROWSER_TIMEZONE,
     LOG_LEVEL,
     MAX_CONCURRENT_BROWSERS,
@@ -25,14 +25,6 @@ from src.consts import (
     PROXY_SERVER,
     PROXY_USERNAME,
 )
-
-solver_logger = logging.getLogger("playwright_captcha")
-solver_logger.handlers.clear()
-if LOG_LEVEL == logging.DEBUG:
-    solver_logger.addHandler(logging.StreamHandler())
-    solver_logger.setLevel(LOG_LEVEL)
-else:
-    solver_logger.handlers.append(logging.NullHandler())
 
 logger = logging.getLogger("uvicorn.error")
 logger.setLevel(LOG_LEVEL)
@@ -129,6 +121,13 @@ invisible_geo.discover_egress_ip = discover_egress_ip
 invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
 
 
+TELEMETRY_OFF_PREFS = {
+    "datareporting.healthreport.uploadEnabled": False,
+    # Without this, Firefox still sends a deletion request on every launch.
+    "telemetry.fog.test.localhost_port": -1,
+}
+
+
 class BrowserGeo(NamedTuple):
     timezone: str
     locale: str
@@ -176,22 +175,6 @@ async def get_browser_geo() -> BrowserGeo:
 
 _warm_lock = asyncio.Lock()
 _warmed = False
-_browser_semaphores: WeakKeyDictionary[
-    asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]
-] = WeakKeyDictionary()
-
-
-def _browser_slot() -> AbstractAsyncContextManager[object]:
-    """Limit concurrent browser launches per event loop when MAX_CONCURRENT_BROWSERS > 0."""
-    limit = MAX_CONCURRENT_BROWSERS
-    if limit <= 0:
-        return nullcontext()
-    loop = asyncio.get_running_loop()
-    entry = _browser_semaphores.get(loop)
-    if entry is None or entry[0] != limit:
-        entry = (limit, asyncio.Semaphore(limit))
-        _browser_semaphores[loop] = entry
-    return entry[1]
 
 
 def _warm_geoip_database() -> None:
@@ -227,6 +210,14 @@ async def warm_up() -> None:
             lookups.append(get_browser_geo())
         await asyncio.gather(*lookups)
         _warmed = True
+
+
+# A request over the limit waits here before its maxTimeout starts.
+_browser_slots = (
+    asyncio.Semaphore(MAX_CONCURRENT_BROWSERS)
+    if MAX_CONCURRENT_BROWSERS > 0
+    else nullcontext()
+)
 
 
 async def get_browser(
@@ -277,7 +268,7 @@ async def get_browser(
         timezone, locale, _ = await get_browser_geo()
 
     async with (
-        _browser_slot(),
+        _browser_slots,
         InvisiblePlaywright(
             headless=True,
             proxy=proxy_config,
@@ -289,6 +280,7 @@ async def get_browser(
                 "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
                 "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
                 "dom.security.https_first": False,
+                **({} if BROWSER_TELEMETRY else TELEMETRY_OFF_PREFS),
             },
         ) as browser_raw,
     ):

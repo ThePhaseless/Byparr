@@ -1,23 +1,23 @@
 import time
-from asyncio import sleep
+from asyncio import Future, sleep, timeout
 from contextlib import suppress
 
 from invisible_playwright.async_api import Error as PlaywrightError
 from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import FloatRect, Page
-from playwright_captcha.solvers.click.cloudflare.utils.detection import (
-    CF_INTERSTITIAL_INDICATORS_SELECTORS,
-    detect_cloudflare_challenge,
-)
 
 from src.utils import TimeoutTimer, logger
 
 __all__ = [
-    "CF_INTERSTITIAL_INDICATORS_SELECTORS",
+    "CF_INTERSTITIAL_SELECTOR",
     "challenge_present",
     "solve_challenge",
 ]
 
+CF_INTERSTITIAL_SELECTOR = (
+    'script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/"], '
+    '#challenge-form[action*="__cf_chl_"]'
+)
 POLL_INTERVAL = 0.25
 CLICK_SETTLE = 1.5
 CLICK_COOLDOWN = 4
@@ -34,7 +34,10 @@ WIDGET_MAX_HEIGHT = 120
 
 async def challenge_present(page: Page) -> bool:
     """Report whether the Cloudflare interstitial is up."""
-    return await detect_cloudflare_challenge(page, "interstitial")
+    try:
+        return await page.locator(CF_INTERSTITIAL_SELECTOR).count() > 0
+    except PlaywrightError as exc:
+        return "Execution context was destroyed" not in str(exc)
 
 
 async def widget_box(page: Page) -> FloatRect | None:
@@ -62,8 +65,10 @@ async def click_checkbox(page: Page) -> bool:
     await page.mouse.move(box["x"] + CHECKBOX_INSET, box["y"] + box["height"] / 2)
     try:
         await page.mouse.down()
-    finally:
+    except PlaywrightError:
         await page.mouse.up()
+        raise
+    await page.mouse.up()
     return True
 
 
@@ -84,34 +89,30 @@ async def challenge_is_gone(page: Page) -> bool:
     return not await challenge_present(page)
 
 
-async def solve_challenge(page: Page, timer: TimeoutTimer) -> None:
-    """Wait out the interstitial, clicking its checkbox whenever one is offered."""
+async def solve_challenge(page: Page, timer: TimeoutTimer, download: Future) -> bool:
+    """Click the interstitial away; False means it turned into a download instead."""
     logger.info("Challenge detected, waiting for it to clear...")
     clicks = 0
     next_click = 0.0
-    while True:
-        if await challenge_is_gone(page):
-            logger.debug("Challenge cleared.")
-            if clicks:
-                await sleep(min(CLICK_SETTLE, timer.remaining()))
-            return
+    async with timeout(timer.remaining()):
+        while not await challenge_is_gone(page):
+            if download.done():
+                return False
+            if time.perf_counter() >= next_click:
+                landed = False
+                with suppress(PlaywrightError, PlaywrightTimeoutError):
+                    landed = not await checkbox_already_answered(
+                        page
+                    ) and await click_checkbox(page)
+                if landed:
+                    clicks += 1
+                    logger.info("Clicked the challenge checkbox (attempt %d).", clicks)
+                next_click = time.perf_counter() + (
+                    CLICK_COOLDOWN if landed else PROBE_INTERVAL
+                )
+            await sleep(POLL_INTERVAL)
 
-        if time.perf_counter() >= next_click:
-            landed = False
-            with suppress(PlaywrightError, PlaywrightTimeoutError):
-                landed = not await checkbox_already_answered(
-                    page
-                ) and await click_checkbox(page)
-            if landed:
-                clicks += 1
-                logger.info("Clicked the challenge checkbox (attempt %d).", clicks)
-            next_click = time.perf_counter() + (
-                CLICK_COOLDOWN if landed else PROBE_INTERVAL
-            )
-
-        if timer.remaining() <= 0:
-            break
-        await sleep(POLL_INTERVAL)
-
-    message = "Challenge still present when the request budget ran out"
-    raise TimeoutError(message)
+    logger.debug("Challenge cleared.")
+    if clicks:
+        await sleep(min(CLICK_SETTLE, timer.remaining()))
+    return True

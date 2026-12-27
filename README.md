@@ -19,8 +19,8 @@
 | `OWUI_API_KEY`       | None      | Bearer token for `/load` endpoint authentication. Must match `EXTERNAL_WEB_LOADER_API_KEY` in Open WebUI.                                                         |
 | `BROWSER_LOCALE`     | None      | Override the browser's language with a [BCP-47](https://www.rfc-editor.org/rfc/bcp/bcp47.txt) tag, e.g. `en-US`, `de-DE`, `fr-FR`. When unset, the locale is derived from the egress country. |
 | `BROWSER_TIMEZONE`   | None      | Override the browser's timezone with an [IANA](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name, e.g. `Europe/Berlin`, `Asia/Shanghai`. When unset, the timezone is derived from the egress IP. |
-| `MAX_CONCURRENT_BROWSERS` | `3`  | Maximum number of concurrent browser instances spawned by `/v1` and `/health` (`<= 0` disables the cap). Prevents memory/IO exhaustion under request bursts. |
-| `NETWORKIDLE_TIMEOUT_MS` | `3000` | Maximum milliseconds to wait for `networkidle` after DOM load / challenge solve (`<= 0` uses the full remaining request budget). |
+| `BROWSER_TELEMETRY`  | `true`    | Set to `false` to stop the browser from sending telemetry to `incoming.telemetry.mozilla.org`. It is on by default because a normal Firefox sends it too. Other Mozilla services, such as settings updates, still get requests. |
+| `MAX_CONCURRENT_BROWSERS` | `3` | How many browsers may run at once. Further requests wait for a free one, and `maxTimeout` starts only then. `0` removes the limit. |
 
 #### Browser language
 
@@ -100,6 +100,8 @@ Once running, open:
 
 - `http://localhost:8191/docs`
 - `http://localhost:8191/` (redirects to `/docs`)
+
+If the URL points to a file (image, video, PDF, archive and so on), `solution.response` holds the file as base64 and `solution.contentType` its type.
 
 ### Open WebUI Integration
 
