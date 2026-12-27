@@ -4,6 +4,7 @@ import math
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import nullcontext
 from typing import Annotated, NamedTuple, cast
 
 from fastapi import Header
@@ -19,6 +20,7 @@ from src.consts import (
     BROWSER_TELEMETRY,
     BROWSER_TIMEZONE,
     LOG_LEVEL,
+    MAX_CONCURRENT_BROWSERS,
     PROXY_PASSWORD,
     PROXY_SERVER,
     PROXY_USERNAME,
@@ -210,6 +212,14 @@ async def warm_up() -> None:
         _warmed = True
 
 
+# A request over the limit waits here before its maxTimeout starts.
+_browser_slots = (
+    asyncio.Semaphore(MAX_CONCURRENT_BROWSERS)
+    if MAX_CONCURRENT_BROWSERS > 0
+    else nullcontext()
+)
+
+
 async def get_browser(
     x_proxy_server: Annotated[
         str | None,
@@ -257,20 +267,23 @@ async def get_browser(
     else:
         timezone, locale, _ = await get_browser_geo()
 
-    async with InvisiblePlaywright(
-        headless=True,
-        proxy=proxy_config,
-        humanize=True,
-        locale=locale,
-        timezone=timezone,
-        extra_prefs={
-            "devtools.jsonview.enabled": False,
-            "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
-            "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
-            "dom.security.https_first": False,
-            **({} if BROWSER_TELEMETRY else TELEMETRY_OFF_PREFS),
-        },
-    ) as browser_raw:
+    async with (
+        _browser_slots,
+        InvisiblePlaywright(
+            headless=True,
+            proxy=proxy_config,
+            humanize=True,
+            locale=locale,
+            timezone=timezone,
+            extra_prefs={
+                "devtools.jsonview.enabled": False,
+                "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
+                "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
+                "dom.security.https_first": False,
+                **({} if BROWSER_TELEMETRY else TELEMETRY_OFF_PREFS),
+            },
+        ) as browser_raw,
+    ):
         # InvisiblePlaywright yields a Browser instance
         browser = cast("Browser", browser_raw)
         context = await browser.new_context()

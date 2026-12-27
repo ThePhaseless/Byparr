@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     block_media: bool = False
     return_only_cookies: bool = False
+    max_concurrent_browsers: int = 0
     owui_api_key: str | None = None
     browser_locale: str | None = None
     browser_timezone: str | None = None
@@ -39,6 +40,7 @@ PORT = settings.port
 BLOCK_MEDIA = settings.block_media
 RETURN_ONLY_COOKIES = settings.return_only_cookies
 
+MAX_CONCURRENT_BROWSERS = settings.max_concurrent_browsers
 OWUI_API_KEY = settings.owui_api_key
 BROWSER_LOCALE = settings.browser_locale
 BROWSER_TIMEZONE = settings.browser_timezone
