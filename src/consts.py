@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     block_media: bool = False
     return_only_cookies: bool = False
-    max_concurrent_browsers: int = 3
+    max_concurrent_browsers: int = 0
     owui_api_key: str | None = None
     browser_locale: str | None = None
     browser_timezone: str | None = None
