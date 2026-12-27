@@ -100,6 +100,8 @@ Once running, open:
 - `http://localhost:8191/docs`
 - `http://localhost:8191/` (redirects to `/docs`)
 
+If the URL points to a file (image, video, PDF, archive and so on), `solution.response` holds the file as base64 and `solution.contentType` its type.
+
 ### Open WebUI Integration
 
 Byparr can serve as an external web loader for [Open WebUI](https://github.com/open-webui/open-webui), allowing it to fetch web content through Byparr's anti-bot bypassing capabilities.

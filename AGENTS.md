@@ -9,6 +9,7 @@
 ## Architecture and data flow
 
 - Request flow: POST /v1 -> read_item() -> page.goto() -> wait for load states -> detect the interstitial -> click its checkbox until it clears -> return LinkResponse.
+- A URL that is a file, directly or once a challenge clears, returns the file as base64 with its content type. A download is read by read_download() in src/content.py; a shown image or PDF is read with response.body(), and over the engine's 10 MB cap through DOWNLOAD_DOCUMENT (image) or READ_PDF (pdf.js). Video and audio (Firefox pauses long ones, so their response may never finish) go straight to DOWNLOAD_DOCUMENT, unless a CSP sandbox directive without both allow-downloads and allow-same-origin forbids it; such media is read with response.body(), so it fails when the player pauses its loading (408), seeks in it (502) or it is over 10 MB (502). JSON, XML and plain text stay HTML, as Firefox renders them.
 - Challenge detection is challenge_present() in src/challenge.py, which looks for CF_INTERSTITIAL_SELECTOR (the orchestrate script or a #challenge-form whose action carries a __cf_chl_ token; other challenge-platform scripts and forms with that id also appear on normal pages); the challenge is over when its markup goes, not when a solver says so.
 - Health check answers right away with status "ok", like FlareSolverr, and starts no browser; POST /v1 is the way to test the browser.
 - Logging: LogRequest middleware logs only POST /v1 timing and outcome; other paths pass through.
