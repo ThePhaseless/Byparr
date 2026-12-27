@@ -16,6 +16,7 @@ from tzlocal import get_localzone_name
 
 from src.consts import (
     BROWSER_LOCALE,
+    BROWSER_TELEMETRY,
     BROWSER_TIMEZONE,
     LOG_LEVEL,
     PROXY_PASSWORD,
@@ -116,6 +117,13 @@ ensure_geoip_mmdb = RememberedLookup(
 )
 invisible_geo.discover_egress_ip = discover_egress_ip
 invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+
+
+TELEMETRY_OFF_PREFS = {
+    "datareporting.healthreport.uploadEnabled": False,
+    # Without this, Firefox still sends a deletion request on every launch.
+    "telemetry.fog.test.localhost_port": -1,
+}
 
 
 class BrowserGeo(NamedTuple):
@@ -260,6 +268,7 @@ async def get_browser(
             "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
             "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
             "dom.security.https_first": False,
+            **({} if BROWSER_TELEMETRY else TELEMETRY_OFF_PREFS),
         },
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
