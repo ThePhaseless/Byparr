@@ -41,20 +41,9 @@ def read_root():
 
 
 @router.get("/health")
-async def health_check(sb: BrowserDep):
-    """Health check endpoint."""
-    health_check_request = await read_item(
-        LinkRequest.model_construct(url="https://google.com"),
-        sb,
-    )
-
-    if health_check_request.solution.status != HTTPStatus.OK:
-        raise HTTPException(
-            status_code=500,
-            detail="Health check failed",
-        )
-
-    return HealthcheckResponse(user_agent=health_check_request.solution.user_agent)
+async def health_check() -> HealthcheckResponse:
+    """Report that the server is up, without starting a browser."""
+    return HealthcheckResponse()
 
 
 @router.post("/v1")
