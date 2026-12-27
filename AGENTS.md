@@ -10,7 +10,7 @@
 
 - Request flow: POST /v1 -> read_item() -> page.goto() -> wait for load states -> detect the interstitial -> click its checkbox until it clears -> return LinkResponse.
 - Challenge detection is challenge_present() in src/challenge.py, which looks for CF_INTERSTITIAL_SELECTOR (the orchestrate script or a #challenge-form whose action carries a __cf_chl_ token; other challenge-platform scripts and forms with that id also appear on normal pages); the challenge is over when its markup goes, not when a solver says so.
-- Health check hits /v1 internally with <https://google.com> and fails if status is not OK.
+- Health check answers right away with status "ok", like FlareSolverr, and starts no browser; POST /v1 is the way to test the browser.
 - Logging: LogRequest middleware logs only POST /v1 timing and outcome; other paths pass through.
 
 ## Key modules and patterns

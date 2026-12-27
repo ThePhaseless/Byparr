@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from main import app
 from src.challenge import CF_INTERSTITIAL_SELECTOR, challenge_present
+from src.consts import VERSION
 from src.endpoints import read_item
 from src.models import LinkRequest
 from src.utils import BrowserDepClass, TimeoutTimer, get_browser, remaining_ms
@@ -105,15 +106,18 @@ def test_lifespan_warms_up_before_serving():
         )
 
 
-def test_health_check():
-    """
-    Tests the health check endpoint.
+def test_health_check_answers_like_flaresolverr_without_a_browser():
+    """Clients such as Kapowarr require status "ok" and give up after a few seconds."""
+    with patch("src.utils.InvisiblePlaywright") as launcher:
+        response = client.get("/health")
 
-    This test ensures that the health check
-    endpoint returns HTTPStatus.OK.
-    """
-    response = client.get("/health")
+    launcher.assert_not_called()
     assert response.status_code == HTTPStatus.OK
+    assert response.json() == {
+        "status": "ok",
+        "msg": "Byparr is working!",
+        "version": VERSION,
+    }
 
 
 def test_pdf_handling():
