@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     owui_api_key: str | None = None
     browser_locale: str | None = None
     browser_timezone: str | None = None
+    browser_telemetry: bool = True
 
 
 settings = Settings()
@@ -41,3 +42,4 @@ RETURN_ONLY_COOKIES = settings.return_only_cookies
 OWUI_API_KEY = settings.owui_api_key
 BROWSER_LOCALE = settings.browser_locale
 BROWSER_TIMEZONE = settings.browser_timezone
+BROWSER_TELEMETRY = settings.browser_telemetry

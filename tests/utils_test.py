@@ -13,6 +13,7 @@ from invisible_core import GeoTimezoneError, SessionGeo, SessionLocale
 from invisible_playwright.async_api import prepare_session_geo
 
 from src import utils
+from src.consts import Settings
 
 BERLIN = SessionGeo(
     "Europe/Berlin",
@@ -147,6 +148,40 @@ async def test_proxy_sessions_resolve_their_own_egress(
     kwargs = launcher.call_args.kwargs
     assert {"timezone": kwargs["timezone"], "locale": kwargs["locale"]} == expected
     assert lookup.called is (proxy_header is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_telemetry_prefs_are_only_set_when_it_is_turned_off(*, enabled: bool):
+    """By default the browser keeps the telemetry settings of a retail Firefox."""
+    launcher = fake_invisible_playwright()
+    with (
+        patch("src.utils.BROWSER_TELEMETRY", enabled),
+        patch("src.utils.InvisiblePlaywright", launcher),
+        patch("src.utils.prepare_session_geo", return_value=BERLIN),
+    ):
+        async for _ in utils.get_browser():
+            pass
+
+    prefs = launcher.call_args.kwargs["extra_prefs"]
+    telemetry = {k: v for k, v in prefs.items() if "telemetry" in k or "report" in k}
+    assert telemetry == (
+        {}
+        if enabled
+        else {
+            "datareporting.healthreport.uploadEnabled": False,
+            "telemetry.fog.test.localhost_port": -1,
+        }
+    )
+    assert prefs["dom.security.https_first"] is False
+
+
+def test_browser_telemetry_is_on_by_default(monkeypatch: pytest.MonkeyPatch):
+    """BROWSER_TELEMETRY=false is the only way to turn it off."""
+    monkeypatch.delenv("BROWSER_TELEMETRY", raising=False)
+    assert Settings(_env_file=None).browser_telemetry is True
+    monkeypatch.setenv("BROWSER_TELEMETRY", "false")
+    assert Settings(_env_file=None).browser_telemetry is False
 
 
 EGRESS_IP = "203.0.113.7"
