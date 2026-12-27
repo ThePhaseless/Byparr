@@ -9,7 +9,6 @@ from typing import Annotated, NamedTuple, cast
 from fastapi import Header
 from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
 from invisible_core import _geo as invisible_geo  # pyright: ignore[reportPrivateUsage]
-from invisible_core import download as invisible_download
 from invisible_playwright.async_api import InvisiblePlaywright
 from playwright.async_api import Browser, BrowserContext, Page
 from pydantic import BaseModel, Field
@@ -17,20 +16,13 @@ from tzlocal import get_localzone_name
 
 from src.consts import (
     BROWSER_LOCALE,
+    BROWSER_TELEMETRY,
     BROWSER_TIMEZONE,
     LOG_LEVEL,
     PROXY_PASSWORD,
     PROXY_SERVER,
     PROXY_USERNAME,
 )
-
-solver_logger = logging.getLogger("playwright_captcha")
-solver_logger.handlers.clear()
-if LOG_LEVEL == logging.DEBUG:
-    solver_logger.addHandler(logging.StreamHandler())
-    solver_logger.setLevel(LOG_LEVEL)
-else:
-    solver_logger.handlers.append(logging.NullHandler())
 
 logger = logging.getLogger("uvicorn.error")
 logger.setLevel(LOG_LEVEL)
@@ -117,14 +109,21 @@ class RememberedLookup[T]:
             self._failures = 0
 
 
-# shortcut: private invisible-core seams (no public parameter in 55.50); tests/utils_test.py guards them, switch to an upstream option if one appears.
+# shortcut: private invisible-core seams (no public parameter in 73.87.0); tests/utils_test.py guards them, switch to an upstream option if one appears.
 discover_egress_ip = RememberedLookup(invisible_geo.discover_egress_ip)
 ensure_geoip_mmdb = RememberedLookup(
-    invisible_download.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
+    invisible_geo.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
     GEOIP_RETRY_SECONDS,
 )
 invisible_geo.discover_egress_ip = discover_egress_ip
-invisible_download.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+
+
+TELEMETRY_OFF_PREFS = {
+    "datareporting.healthreport.uploadEnabled": False,
+    # Without this, Firefox still sends a deletion request on every launch.
+    "telemetry.fog.test.localhost_port": -1,
+}
 
 
 class BrowserGeo(NamedTuple):
@@ -269,6 +268,7 @@ async def get_browser(
             "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
             "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
             "dom.security.https_first": False,
+            **({} if BROWSER_TELEMETRY else TELEMETRY_OFF_PREFS),
         },
     ) as browser_raw:
         # InvisiblePlaywright yields a Browser instance
