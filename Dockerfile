@@ -13,7 +13,7 @@ ENV GITHUB_BUILD=${GITHUB_BUILD}\
     HOME=/home/byparr
 
 RUN apt-get update &&\
-    apt-get install -y --no-install-recommends curl ca-certificates tini &&\
+    apt-get install -y --no-install-recommends curl ca-certificates libatomic1 tini &&\
     apt-get clean &&\
     rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
