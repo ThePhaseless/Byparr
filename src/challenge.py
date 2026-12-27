@@ -1,5 +1,5 @@
 import time
-from asyncio import sleep, timeout
+from asyncio import Future, sleep, timeout
 from contextlib import suppress
 
 from invisible_playwright.async_api import Error as PlaywrightError
@@ -89,13 +89,15 @@ async def challenge_is_gone(page: Page) -> bool:
     return not await challenge_present(page)
 
 
-async def solve_challenge(page: Page, timer: TimeoutTimer) -> None:
-    """Wait out the interstitial, clicking its checkbox whenever one is offered."""
+async def solve_challenge(page: Page, timer: TimeoutTimer, download: Future) -> bool:
+    """Click the interstitial away; False means it turned into a download instead."""
     logger.info("Challenge detected, waiting for it to clear...")
     clicks = 0
     next_click = 0.0
     async with timeout(timer.remaining()):
         while not await challenge_is_gone(page):
+            if download.done():
+                return False
             if time.perf_counter() >= next_click:
                 landed = False
                 with suppress(PlaywrightError, PlaywrightTimeoutError):
@@ -113,3 +115,4 @@ async def solve_challenge(page: Page, timer: TimeoutTimer) -> None:
     logger.debug("Challenge cleared.")
     if clicks:
         await sleep(min(CLICK_SETTLE, timer.remaining()))
+    return True
