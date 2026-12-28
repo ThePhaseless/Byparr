@@ -5,23 +5,40 @@ import math
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
-from invisible_core import GeoTimezoneError, SessionGeo, SessionLocale
+from invisible_core import Exit, GeoTimezoneError, SessionGeo, SessionLocale
+from invisible_core._zone_name import given_zone
 from invisible_playwright.async_api import prepare_session_geo
 
 from src import utils
 from src.consts import Settings
 
+EGRESS_IP = "203.0.113.7"
+
+
+def direct_exit(ip: str | None) -> Exit:
+    """Build the exit measure_exit returns without a proxy; None is a failed measurement."""
+    return replace(
+        Exit.unmeasured(proxied=False),
+        seen=ip,
+        v4=ip,
+        seen_error=None if ip else GeoTimezoneError("blocked"),
+    )
+
+
 BERLIN = SessionGeo(
     "Europe/Berlin",
-    "203.0.113.7",
+    direct_exit(EGRESS_IP),
     locale=SessionLocale(languages=("de", "en-US", "en"), region="DE"),
 )
 FAILED = SessionGeo(
-    "", None, locale=SessionLocale(languages=("en-US", "en"), region="US")
+    "",
+    direct_exit(None),
+    locale=SessionLocale(languages=("en-US", "en"), region="US"),
 )
 
 
@@ -32,11 +49,9 @@ def fresh_geo_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(utils, "_geo_lock", asyncio.Lock())
     monkeypatch.setattr(utils, "_warm_lock", asyncio.Lock())
     monkeypatch.setattr(utils, "_warmed", True)
-    utils.discover_egress_ip.clear()
-    utils.ensure_geoip_mmdb.clear()
+    utils.measure_exit.clear()
     yield
-    utils.discover_egress_ip.clear()
-    utils.ensure_geoip_mmdb.clear()
+    utils.measure_exit.clear()
 
 
 @pytest.mark.asyncio
@@ -69,16 +84,23 @@ async def test_failed_lookup_uses_host_timezone_then_retries(
         assert lookup.call_count == 2  # noqa: PLR2004
 
 
+@pytest.mark.parametrize(
+    ("host_zone", "expected"),
+    [(None, "Etc/UTC"), ("Etc/GMT", "Etc/UTC"), ("Europe/Busingen", "Europe/Berlin")],
+)
 @pytest.mark.asyncio
-async def test_failed_lookup_without_a_host_zone_uses_utc():
-    """No zone from the host either is what the Docker image has: UTC."""
+async def test_failed_lookup_falls_back_to_a_zone_the_launch_accepts(
+    host_zone: str | None, expected: str
+):
+    """No host zone (the Docker image) is UTC; a zone invisible-core refuses is mapped."""
     with (
-        patch("src.utils.get_localzone_name", return_value=None),
+        patch("src.utils.get_localzone_name", return_value=host_zone),
         patch("src.utils.prepare_session_geo", return_value=FAILED),
     ):
         geo = await utils.get_browser_geo()
 
-    assert geo.timezone == "UTC"
+    assert geo.timezone == expected
+    assert given_zone(geo.timezone) == expected
 
 
 @pytest.mark.asyncio
@@ -103,10 +125,8 @@ async def test_explicit_timezone_and_locale_survive_a_failed_lookup():
     with (
         patch("src.utils.BROWSER_TIMEZONE", "Asia/Shanghai"),
         patch("src.utils.BROWSER_LOCALE", "zh-CN"),
-        patch.object(
-            utils.discover_egress_ip, "lookup", side_effect=OSError("blocked")
-        ),
-        patch.object(utils.ensure_geoip_mmdb, "lookup") as geoip,
+        patch.object(utils.measure_exit, "lookup", return_value=direct_exit(None)),
+        patch("invisible_core._geo.ensure_geoip_mmdb") as geoip,
     ):
         geo = await utils.get_browser_geo()
 
@@ -184,16 +204,13 @@ def test_browser_telemetry_is_on_by_default(monkeypatch: pytest.MonkeyPatch):
     assert Settings(_env_file=None).browser_telemetry is False
 
 
-EGRESS_IP = "203.0.113.7"
-
-
-def test_launches_reuse_one_egress_and_geoip_lookup():
-    """Seam guard: the launcher's geo step goes through the remembered lookups."""
+def test_launches_reuse_one_exit_measurement():
+    """Seam guard: the launcher's geo step goes through the remembered exit."""
     with (
-        patch.object(utils.discover_egress_ip, "lookup", return_value=EGRESS_IP) as ip,
         patch.object(
-            utils.ensure_geoip_mmdb, "lookup", return_value=Path("geo.mmdb")
-        ) as geoip,
+            utils.measure_exit, "lookup", return_value=direct_exit(EGRESS_IP)
+        ) as measure,
+        patch("invisible_core._geo.ensure_geoip_mmdb", return_value=Path("geo.mmdb")),
         patch("invisible_core._geo.ip_to_coordinates", return_value=(52.5, 13.4)),
     ):
         results = [
@@ -201,116 +218,92 @@ def test_launches_reuse_one_egress_and_geoip_lookup():
             for _ in range(3)
         ]
 
-    ip.assert_called_once_with()
-    geoip.assert_called_once_with()
-    assert {geo.egress_ip for geo in results} == {EGRESS_IP}
+    assert measure.call_count == 1
+    assert measure.call_args.args[0] is None
+    assert {geo.exit.seen for geo in results} == {EGRESS_IP}
 
 
-def test_failed_lookup_is_skipped_until_the_window_ends(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """A failure is kept for GEO_RETRY_SECONDS instead of being repaid per launch."""
-    with (
-        patch.object(
-            utils.discover_egress_ip, "lookup", side_effect=GeoTimezoneError("blocked")
-        ) as ip,
-        patch.object(utils.ensure_geoip_mmdb, "lookup"),
-    ):
-        for _ in range(2):
-            assert prepare_session_geo("UTC", None, "en-US").egress_ip is None
-        assert ip.call_count == 1
-
-        monkeypatch.setattr(utils.discover_egress_ip, "retry_seconds", 0)
-        utils.discover_egress_ip.clear()
-        for _ in range(2):
-            prepare_session_geo("UTC", None, "en-US")
-        assert ip.call_count == 3  # noqa: PLR2004
-
-
-def test_failed_geoip_download_is_retried_after_a_short_window():
-    """A boot blip is retried within seconds; a lasting outage backs off to 10 minutes."""
+def test_failed_lookup_is_skipped_until_the_window_ends():
+    """A failed measurement is kept for GEO_RETRY_SECONDS instead of repaid per launch."""
+    exit_ = direct_exit(None)
     now = time.monotonic()
+    with patch.object(utils.measure_exit, "lookup", return_value=exit_) as measure:
+        with patch("src.utils.time.monotonic", return_value=now):
+            for _ in range(2):
+                assert utils.measure_exit(None, ()) is exit_
+        assert measure.call_count == 1
 
-    def fail_at(offset: float) -> None:
-        with (
-            patch("src.utils.time.monotonic", return_value=now + offset),
-            pytest.raises(RuntimeError),
+        with patch(
+            "src.utils.time.monotonic", return_value=now + utils.GEO_RETRY_SECONDS - 1
         ):
-            utils.ensure_geoip_mmdb()
+            utils.measure_exit(None, ())
+        assert measure.call_count == 1
 
+        with patch(
+            "src.utils.time.monotonic", return_value=now + utils.GEO_RETRY_SECONDS
+        ):
+            utils.measure_exit(None, ())
+        assert measure.call_count == 2  # noqa: PLR2004
+
+
+def test_ipv6_only_exit_is_measured_again():
+    """invisible-core refuses an IPv6-only direct exit, so one IPv4 miss is not kept."""
+    ipv6_only = replace(direct_exit(None), seen="2001:db8::1", v6="2001:db8::1")
     with patch.object(
-        utils.ensure_geoip_mmdb, "lookup", side_effect=RuntimeError("offline")
-    ) as geoip:
-        fail_at(0)
-        fail_at(utils.GEOIP_RETRY_SECONDS - 1)
-        assert geoip.call_count == 1
-
-        # Each failure doubles the next window until it reaches GEO_RETRY_SECONDS.
-        offset, window, calls = 0.0, utils.GEOIP_RETRY_SECONDS, 1
-        while window < utils.GEO_RETRY_SECONDS:
-            offset += window
-            fail_at(offset)
-            calls += 1
-            window *= 2
-            fail_at(offset + min(window, utils.GEO_RETRY_SECONDS) - 1)
-            assert geoip.call_count == calls
-        offset += utils.GEO_RETRY_SECONDS
-        fail_at(offset)
-        fail_at(offset + utils.GEO_RETRY_SECONDS - 1)
-        assert geoip.call_count == calls + 1
-
-        utils.ensure_geoip_mmdb.clear()
-        fail_at(offset)
-        fail_at(offset + utils.GEOIP_RETRY_SECONDS)
-        assert geoip.call_count == calls + 3
-    assert utils.GEOIP_RETRY_SECONDS < utils.GEO_RETRY_SECONDS
+        utils.measure_exit,
+        "lookup",
+        side_effect=[ipv6_only, direct_exit(EGRESS_IP), direct_exit(EGRESS_IP)],
+    ) as measure:
+        assert utils.measure_exit(None, ()) is ipv6_only
+        assert utils.measure_exit(None, ()).v4 == EGRESS_IP
+        assert utils.measure_exit(None, ()).v4 == EGRESS_IP
+    assert measure.call_count == 2  # noqa: PLR2004
 
 
-def test_long_outage_keeps_raising_the_lookup_error():
-    """Thousands of failures with a float window still back off and raise the real error."""
-    lookup = utils.RememberedLookup(MagicMock(side_effect=RuntimeError("offline")), 0.5)
-    for step in range(1100):
-        with (
-            patch("src.utils.time.monotonic", return_value=step * 1e6),
-            pytest.raises(RuntimeError, match="offline"),
+def test_successful_exit_is_kept_until_restart():
+    """An exit with IPv4 is measured once per process."""
+    now = time.monotonic()
+    with patch.object(
+        utils.measure_exit, "lookup", return_value=direct_exit(EGRESS_IP)
+    ) as measure:
+        with patch("src.utils.time.monotonic", return_value=now):
+            first = utils.measure_exit(None, ())
+        with patch(
+            "src.utils.time.monotonic", return_value=now + 10 * utils.GEO_RETRY_SECONDS
         ):
-            lookup()
-    assert lookup.lookup.call_count == 1100  # noqa: PLR2004
+            second = utils.measure_exit(None, ())
+
+    assert measure.call_count == 1
+    assert first.seen == second.seen == EGRESS_IP
 
 
-def test_proxied_egress_lookups_are_not_cached():
-    """Each proxy has its own egress, so proxied lookups always pass through."""
+def test_proxied_measurements_are_not_cached():
+    """Each proxy has its own exit, so proxied measurements always pass through."""
     proxy = {"server": "socks5://proxy.test:1080"}
-    with patch.object(utils.discover_egress_ip, "lookup", return_value=EGRESS_IP) as ip:
-        for _ in range(2):
-            assert utils.discover_egress_ip(proxy, timeout=5) == EGRESS_IP
-    assert ip.call_count == 2  # noqa: PLR2004
-    ip.assert_called_with(proxy, timeout=5)
-
     with patch.object(
-        utils.discover_egress_ip, "lookup", side_effect=GeoTimezoneError("down")
-    ) as ip:
+        utils.measure_exit, "lookup", return_value=direct_exit(EGRESS_IP)
+    ) as measure:
         for _ in range(2):
-            with pytest.raises(GeoTimezoneError):
-                utils.discover_egress_ip(proxy, timeout=5)
-    assert ip.call_count == 2  # noqa: PLR2004
+            utils.measure_exit(proxy, (), timeout=5)
+    assert measure.call_count == 2  # noqa: PLR2004
+    measure.assert_called_with(proxy, (), timeout=5)
 
 
 def test_concurrent_first_lookups_share_one_request():
-    """Threads that ask at once wait for the one lookup already running."""
+    """Threads that ask at once wait for the one measurement already running."""
 
-    def slow_lookup(**_: object) -> str:
+    def slow_lookup(*_: object, **__: object) -> Exit:
         time.sleep(0.05)
-        return EGRESS_IP
+        return direct_exit(EGRESS_IP)
 
     with (
-        patch.object(utils.discover_egress_ip, "lookup", side_effect=slow_lookup) as ip,
+        patch.object(utils.measure_exit, "lookup", side_effect=slow_lookup) as measure,
         ThreadPoolExecutor(4) as pool,
     ):
-        results = list(pool.map(utils.discover_egress_ip, [None] * 4))
+        results = list(pool.map(lambda _: utils.measure_exit(None, ()), range(4)))
 
-    assert results == [EGRESS_IP] * 4
-    assert ip.call_count == 1
+    assert [exit_.seen for exit_ in results] == [EGRESS_IP] * 4
+    assert measure.call_count == 1
 
 
 async def drain_browser(**kwargs: str | None) -> None:
@@ -325,7 +318,7 @@ async def test_warm_up_runs_once_before_any_browser(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(utils, "_warmed", False)
 
     def slow(value: object) -> Callable[..., object]:
-        def lookup(**_: object) -> object:
+        def lookup(*_: object, **__: object) -> object:
             time.sleep(0.05)
             return value
 
@@ -338,11 +331,12 @@ async def test_warm_up_runs_once_before_any_browser(monkeypatch: pytest.MonkeyPa
         patch("src.utils.BROWSER_LOCALE", "de-DE"),
         patch("src.utils.InvisiblePlaywright", launcher),
         patch.object(
-            utils.discover_egress_ip, "lookup", side_effect=slow(EGRESS_IP)
+            utils.measure_exit, "lookup", side_effect=slow(direct_exit(EGRESS_IP))
         ) as ip,
-        patch.object(
-            utils.ensure_geoip_mmdb, "lookup", side_effect=slow(Path("geo.mmdb"))
+        patch(
+            "src.utils.ensure_geoip_mmdb", side_effect=slow(Path("geo.mmdb"))
         ) as geoip,
+        patch("invisible_core._geo.ensure_geoip_mmdb", return_value=Path("geo.mmdb")),
         patch("invisible_core._geo.ip_to_coordinates", return_value=(52.5, 13.4)),
         patch("invisible_core._geo.ip_to_timezone", return_value="Europe/Berlin"),
     ):
@@ -354,7 +348,7 @@ async def test_warm_up_runs_once_before_any_browser(monkeypatch: pytest.MonkeyPa
         launcher.side_effect = record
         await asyncio.gather(*(drain_browser() for _ in range(3)))
 
-    ip.assert_called_once_with()
+    ip.assert_called_once()
     geoip.assert_called_once_with()
     assert seen == [(True, 1, 1)] * 3
     assert launcher.call_args.kwargs["timezone"] == "Europe/Berlin"
@@ -373,11 +367,10 @@ async def test_failed_warm_up_still_serves_with_the_fallback(
         patch("src.utils.get_localzone_name", return_value=None),
         patch("src.utils.InvisiblePlaywright", launcher),
         patch.object(
-            utils.discover_egress_ip, "lookup", side_effect=GeoTimezoneError("blocked")
+            utils.measure_exit, "lookup", return_value=direct_exit(None)
         ) as ip,
-        patch.object(
-            utils.ensure_geoip_mmdb,
-            "lookup",
+        patch(
+            "src.utils.ensure_geoip_mmdb",
             side_effect=RuntimeError("geoip mmdb unavailable"),
         ) as geoip,
     ):
@@ -393,7 +386,7 @@ async def test_failed_warm_up_still_serves_with_the_fallback(
         await drain_browser()
 
     kwargs = launcher.call_args.kwargs
-    assert (kwargs["timezone"], kwargs["locale"]) == ("UTC", "en-US")
+    assert (kwargs["timezone"], kwargs["locale"]) == ("Etc/UTC", "en-US")
     assert (ip.call_count, geoip.call_count) == (1, 1)
 
 
@@ -405,10 +398,8 @@ async def test_warm_up_skips_the_direct_egress_behind_a_proxy(
     monkeypatch.setattr(utils, "_warmed", False)
     with (
         patch("src.utils.PROXY_SERVER", "socks5://proxy.test:1080"),
-        patch.object(utils.discover_egress_ip, "lookup") as ip,
-        patch.object(
-            utils.ensure_geoip_mmdb, "lookup", return_value=Path("geo.mmdb")
-        ) as geoip,
+        patch.object(utils.measure_exit, "lookup") as ip,
+        patch("src.utils.ensure_geoip_mmdb", return_value=Path("geo.mmdb")) as geoip,
     ):
         await utils.warm_up()
 
@@ -419,17 +410,14 @@ async def test_warm_up_skips_the_direct_egress_behind_a_proxy(
 
 @pytest.mark.asyncio
 async def test_warm_up_is_a_no_op_once_done(monkeypatch: pytest.MonkeyPatch):
-    """The _warmed flag, not the remembered lookup, short-circuits a second call."""
+    """The _warmed flag short-circuits a second call."""
     monkeypatch.setattr(utils, "_warmed", False)
     with (
         patch("src.utils.PROXY_SERVER", None),
         patch("src.utils.prepare_session_geo", return_value=BERLIN),
-        patch.object(
-            utils.ensure_geoip_mmdb, "lookup", return_value=Path("geo.mmdb")
-        ) as geoip,
+        patch("src.utils.ensure_geoip_mmdb") as geoip,
     ):
         await utils.warm_up()
-        utils.ensure_geoip_mmdb.clear()
         await utils.warm_up()
 
     assert geoip.call_count == 1

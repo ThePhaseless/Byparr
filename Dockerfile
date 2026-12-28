@@ -30,10 +30,10 @@ ENTRYPOINT [ "sleep", "infinity" ]
 FROM base AS engine-amd64
 
 FROM base AS engine-arm64
-ARG ARM64_ENGINE_URL=https://github.com/ThePhaseless/firefox_antidetect_patch/releases/download/firefox-73-arm64
-ARG ARM64_SEAL_SHA256=4b5ba77749977fe18fb0214fd1e9ea1adcca192f95440bab96cfcc3d4f51ae8c
-ARG ARM64_ARCHIVE_SHA256=605b760b0e5bb85ad872059456b23548bde041b366e70cef3154690e9f405f66
-ARG ARM64_ENGINE_TREE=firefox-73_159.0_20261209161758
+ARG ARM64_ENGINE_URL=https://github.com/ThePhaseless/firefox_antidetect_patch/releases/download/firefox-79-arm64
+ARG ARM64_SEAL_SHA256=d8729df39f6c2aee875debdbed60aa145e4c7d77857600315da9121a7e9fae37
+ARG ARM64_ARCHIVE_SHA256=f451d53debc42c2f5a18457a2e5743055421d6552b781ba4d6f0b307fc43fca1
+ARG ARM64_ENGINE_TREE=firefox-79_159.0_20261225195858
 ENV INVISIBLE_SEAL_FILE=/opt/invisible/seal.json \
     INVISIBLE_PLAYWRIGHT_ENGINE_DIR=/opt/invisible/engine
 RUN mkdir -p "/opt/invisible/engine/$ARM64_ENGINE_TREE" &&\
