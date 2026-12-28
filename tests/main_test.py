@@ -1017,3 +1017,17 @@ async def test_html_page_keeps_its_load_sequence():
     states = [call.kwargs.get("state") or call.args[0] for call in calls]
     assert states == ["domcontentloaded", "load", "networkidle"]
     dep.page.evaluate_read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["{bad", "[]", '{"url": "ftp://example.test"}', '{"maxTimeout": "soon"}'],
+)
+def test_invalid_request_is_rejected_without_a_browser(body: str):
+    """A malformed body is the client's error, reported before a browser starts."""
+    with patch("src.utils.InvisiblePlaywright") as launcher:
+        response = client.post("/v1", content=body)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["detail"][0]["msg"]
+    launcher.assert_not_called()
