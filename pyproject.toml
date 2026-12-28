@@ -63,3 +63,7 @@ extend-safe-fixes = ["D415"]
 [tool.pyright]
 reportMissingTypeStubs = false
 typeCheckingMode = "strict"
+
+[tool.uv]
+exclude-newer = "3 days"
+exclude-newer-package = { invisible-core = false, invisible-playwright = false }
