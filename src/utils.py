@@ -8,8 +8,16 @@ from contextlib import nullcontext
 from typing import Annotated, NamedTuple, cast
 
 from fastapi import Header
-from invisible_core import GeoTimezoneError, SessionGeo, prepare_session_geo
+from invisible_core import (
+    Exit,
+    GeoTimezoneError,
+    SessionGeo,
+    ensure_geoip_mmdb,
+    prepare_session_geo,
+)
 from invisible_core import _geo as invisible_geo  # pyright: ignore[reportPrivateUsage]
+# shortcut: private invisible-core helper (no public zone mapper in 79.93.0), switch when invisible-core exports one.
+from invisible_core._zone_name import exit_zone_name  # pyright: ignore[reportPrivateUsage]
 from invisible_playwright.async_api import InvisiblePlaywright
 from playwright.async_api import Browser, BrowserContext, Page
 from pydantic import BaseModel, Field
@@ -55,70 +63,51 @@ class BrowserDepClass(NamedTuple):
 
 
 GEO_RETRY_SECONDS = 600
-# Short at first: proxied launches with an "auto" timezone fail outright while the
-# database is missing. Doubles per failure up to GEO_RETRY_SECONDS, because every
-# launch waits on the lock while a retry runs.
-GEOIP_RETRY_SECONDS = 30
 
 
-class RememberedLookup[T]:
+class RememberedLookup:
     """
-    Remember a direct (unproxied) invisible-core lookup for the process.
+    Remember the direct exit invisible-core measures on every browser launch.
 
-    invisible-core asks for the egress IP and checks GitHub for the GeoIP
-    database on every browser launch. A success is kept until restart. A
-    failure is kept for ``retry_seconds``, doubled per consecutive failure up
-    to GEO_RETRY_SECONDS; a proxied call always passes through, since each
-    proxy has its own egress.
+    An exit with an IPv4 address is kept until restart, a failed one for
+    GEO_RETRY_SECONDS. An IPv6-only exit, which invisible-core refuses, is
+    measured again on the next launch. A proxied measurement always passes
+    through, since each proxy has its own exit.
     """
 
-    def __init__(
-        self, lookup: Callable[..., T], retry_seconds: float = GEO_RETRY_SECONDS
-    ) -> None:
+    def __init__(self, lookup: Callable[..., Exit]) -> None:
         """Wrap ``lookup``, kept public so tests can patch it."""
         self.lookup = lookup
-        self.retry_seconds = retry_seconds
         self._lock = threading.Lock()
-        self._value: T | None = None
-        self._error: Exception | None = None
+        self._exit: Exit | None = None
         self._expires_at = 0.0
-        self._failures = 0
 
-    def __call__(self, proxy: dict[str, str] | None = None, **kwargs: object) -> T:
-        """Call ``lookup`` through the proxy, or return the remembered result."""
+    def __call__(
+        self, proxy: dict[str, str] | None, *args: object, **kwargs: object
+    ) -> Exit:
+        """Measure through the proxy, or return the remembered direct exit."""
         if proxy:
-            return self.lookup(proxy, **kwargs)
+            return self.lookup(proxy, *args, **kwargs)
         with self._lock:
-            if time.monotonic() >= self._expires_at:
-                try:
-                    self._value, self._error = self.lookup(**kwargs), None
-                    self._expires_at, self._failures = math.inf, 0
-                except Exception as exc:
-                    self._value, self._error = None, exc
-                    self._expires_at = time.monotonic() + min(
-                        self.retry_seconds * 2**self._failures, GEO_RETRY_SECONDS
-                    )
-                    # Capped so a week-long outage cannot overflow a float window.
-                    self._failures = min(self._failures + 1, 16)
-            if self._error is not None:
-                raise self._error.with_traceback(None)
-            return cast("T", self._value)
+            if self._exit is None or time.monotonic() >= self._expires_at:
+                self._exit = self.lookup(None, *args, **kwargs)
+                if self._exit.v4:
+                    self._expires_at = math.inf
+                elif self._exit.v6:
+                    self._expires_at = 0.0
+                else:
+                    self._expires_at = time.monotonic() + GEO_RETRY_SECONDS
+            return self._exit
 
     def clear(self) -> None:
-        """Forget the remembered result."""
+        """Forget the remembered exit."""
         with self._lock:
-            self._value, self._error, self._expires_at = None, None, 0.0
-            self._failures = 0
+            self._exit, self._expires_at = None, 0.0
 
 
-# shortcut: private invisible-core seams (no public parameter in 73.87.0); tests/utils_test.py guards them, switch to an upstream option if one appears.
-discover_egress_ip = RememberedLookup(invisible_geo.discover_egress_ip)
-ensure_geoip_mmdb = RememberedLookup(
-    invisible_geo.ensure_geoip_mmdb,  # pyright: ignore[reportPrivateImportUsage]
-    GEOIP_RETRY_SECONDS,
-)
-invisible_geo.discover_egress_ip = discover_egress_ip
-invisible_geo.ensure_geoip_mmdb = ensure_geoip_mmdb  # pyright: ignore[reportPrivateImportUsage]
+# shortcut: private invisible-core seam (measure_exit keeps nothing between launches and has no parameter for it in 79.93.0); tests/utils_test.py guards it, switch to an upstream option if one appears.
+measure_exit = RememberedLookup(invisible_geo.measure_exit)
+invisible_geo.measure_exit = measure_exit
 
 
 TELEMETRY_OFF_PREFS = {
@@ -148,12 +137,12 @@ def resolve_browser_geo() -> BrowserGeo:
         # Since invisible-core 49.46 a failed "auto" lookup raises instead of
         # returning an empty zone; the host zone below is still the fallback.
         logger.debug("Egress geo lookup failed: %s", exc)
-        geo = SessionGeo("", None)
+        geo = SessionGeo("", Exit.unmeasured(proxied=False))
     locale = BROWSER_LOCALE or (geo.locale.primary if geo.locale else "en-US")
     if geo.timezone:
         logger.info("Browser timezone %s, locale %s", geo.timezone, locale)
         return BrowserGeo(geo.timezone, locale)
-    timezone = get_localzone_name() or "UTC"
+    timezone = exit_zone_name(get_localzone_name() or "UTC", None)
     logger.warning(
         "Could not resolve the timezone from the egress IP, using %s and locale %s "
         "for %d seconds. Set BROWSER_TIMEZONE and BROWSER_LOCALE to not depend on it.",
@@ -183,9 +172,8 @@ def _warm_geoip_database() -> None:
     except Exception as exc:
         logger.warning(
             "Could not get the GeoIP database: %s. Browsers start without it; "
-            "the next request after %d seconds retries.",
+            "the next browser launch retries.",
             exc,
-            ensure_geoip_mmdb.retry_seconds,
         )
 
 
@@ -194,8 +182,9 @@ async def warm_up() -> None:
     Fetch the GeoIP database and, without a proxy, the egress geo once.
 
     Every browser launch waits for this, so a fresh container downloads the
-    database once instead of once per concurrent first request. A failure is
-    kept by RememberedLookup and retried after its retry_seconds.
+    database once instead of once per concurrent first request. A failed egress
+    measurement is kept by RememberedLookup for GEO_RETRY_SECONDS; a missing
+    GeoIP database is fetched again by the next launch.
     """
     global _warmed  # noqa: PLW0603
     async with _warm_lock:
